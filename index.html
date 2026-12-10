@@ -697,6 +697,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   .side{ grid-column: 2; grid-row: 2; }
   .page{ padding: 0 var(--sp-9); }
 }
+/* 隐藏平台在发布页注入的「豆包 AI 生成」浮层标签 */
+#miaoda-html-comment,
+iframe[src*="comment.doubao.link"],
+[data-miaoda-overlay]{ display: none !important; }
 </style>
 </head>
 <body>
