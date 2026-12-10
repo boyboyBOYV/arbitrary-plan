@@ -218,6 +218,11 @@ h1{
   letter-spacing: .02em; white-space: nowrap;
 }
 .relative-chip.is-today{ background: var(--accent-fill); border-color: transparent; color: var(--accent-ink); }
+@media (max-width: 380px){
+  .day-title-row{ gap: var(--sp-4); }
+  #largeTitle{ font-size: clamp(24px, 7.1vw, 34px); }
+  .relative-chip{ min-height: 24px; padding: 0 var(--sp-4); font-size: 11px; }
+}
 .sub-date{ display: block; margin-top: var(--sp-3); max-width: 100%; font-size: var(--fs-note); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary{ display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-8); margin-top: var(--sp-5); }
 .summary span{ font-size: var(--fs-note); color: var(--label-2); }
