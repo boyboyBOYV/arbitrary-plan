@@ -203,11 +203,21 @@ svg{ display: block; }
 .page{ max-width: var(--page-max); margin: 0 auto; padding: 0 var(--sp-8); }
 .layout{ display: block; }
 .page-head{ padding: var(--sp-9) var(--sp-2) var(--sp-7); }
+.day-title-row{ display: flex; align-items: center; gap: var(--sp-5); min-width: 0; }
+.day-title-row h1{ flex: 0 1 auto; }
 h1{
   margin: 0; font-size: clamp(28px, 8vw, var(--fs-large)); line-height: 1.15; font-weight: 700;
   letter-spacing: -0.022em; color: var(--label);
   overflow-wrap: break-word; min-width: 0; text-wrap: balance;
 }
+.relative-chip{
+  flex: none; display: inline-flex; align-items: center; justify-content: center;
+  min-height: 26px; padding: 0 var(--sp-5); border-radius: var(--r-pill);
+  background: var(--accent-soft); border: 1px solid color-mix(in oklab, var(--accent) 18%, transparent);
+  color: var(--accent); font-size: var(--fs-caption); font-weight: 600;
+  letter-spacing: .02em; white-space: nowrap;
+}
+.relative-chip.is-today{ background: var(--accent-fill); border-color: transparent; color: var(--accent-ink); }
 .sub-date{ display: block; margin-top: var(--sp-3); max-width: 100%; font-size: var(--fs-note); color: var(--label-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .summary{ display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--sp-2) var(--sp-8); margin-top: var(--sp-5); }
 .summary span{ font-size: var(--fs-note); color: var(--label-2); }
@@ -708,7 +718,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
 
   <div class="layout">
     <section class="page-head">
-      <h1 id="largeTitle">2026年12月11日</h1>
+      <div class="day-title-row">
+        <h1 id="largeTitle">2026年12月11日</h1>
+        <span class="relative-chip" id="relativeChip">明天</span>
+      </div>
       <span class="sub-date" id="subDate">下一个节点还没有标记</span>
       <div class="day-marks" id="dayMarks" hidden></div>
       <div class="summary-line">
@@ -836,6 +849,15 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (diff === -2) return '前天';
     return '';
   }
+  function relChipLabel(k){
+    var diff = Math.round((parseKey(k).getTime() - parseKey(todayKey()).getTime()) / 86400000);
+    if (diff === 0) return '今天';
+    if (diff === 1) return '明天';
+    if (diff === 2) return '后天';
+    if (diff === -1) return '昨天';
+    if (diff === -2) return '前天';
+    return diff > 0 ? diff + '天后' : Math.abs(diff) + '天前';
+  }
   function monthDay(k){
     var d = parseKey(k);
     return (d.getMonth() + 1) + '月' + d.getDate() + '日';
@@ -955,6 +977,12 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var d = parseKey(viewKey);
     $('#largeTitle').textContent = ymd(viewKey);
     var rel = relLabel(viewKey);
+    var chip = $('#relativeChip');
+    if (chip) {
+      var chipText = relChipLabel(viewKey);
+      chip.textContent = chipText;
+      chip.classList.toggle('is-today', chipText === '今天');
+    }
     var next = nextMarkFrom(viewKey);
     var sub = '下一个节点还没有标记';
     if (next) {
