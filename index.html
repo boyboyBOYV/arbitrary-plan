@@ -1228,7 +1228,7 @@ iframe[src*="comment.doubao.link"],
       var s = Math.max(range.start, band.start);
       var e = Math.min(range.end, band.end);
       if (e <= s) return;
-      var bTop = topPad + (s - range.start) / 60 * hourH;
+      var bTop = (s - range.start) / 60 * hourH;
       var bH = (e - s) / 60 * hourH;
       html += '<div class="band c-' + band.color + '" data-band="' + esc(band.id) + '" style="top:' + bTop + 'px;height:' + bH + 'px" role="note">' +
         '<button class="band-head" type="button" aria-label="' + esc(band.label) + ' ' + fmtTime(band.start) + ' 到 ' + fmtTime(band.end) + '，点击修改">' +
@@ -2069,7 +2069,8 @@ iframe[src*="comment.doubao.link"],
     }
     /* 磁性吸附：靠近相邻安排的起止、或者睡眠/午休这类固定时段的边界时，自动吸上去 */
     var pts = dragState.snapPts || (dragState.snapPts = snapPoints(dragState.item.id));
-    var tol = Math.max(3, Math.min(12, 10 / ppm));
+    /* 磁吸只留很窄一条：约 3 分钟的窗口，挪开 5 分钟就能停住，不会一碰就粘回去 */
+    var tol = Math.max(2, Math.min(5, 3 / ppm));
     var snapped = null;
     if (dragState.mode === 'move') {
       var dur0 = dragState.end0 - dragState.start0;
