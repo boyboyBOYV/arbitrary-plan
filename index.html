@@ -265,6 +265,7 @@ h1{
 .text-btn{ display: inline-flex; align-items: center; min-height: 32px; padding: 0 var(--sp-2); font-size: var(--fs-note); font-weight: 500; color: var(--accent); border-radius: var(--sp-2); }
 .text-btn:disabled{ color: var(--label-3); cursor: default; }
 .text-btn:active:not(:disabled){ background: var(--fill); }
+.panel-actions{ display: flex; align-items: center; gap: var(--sp-2); flex: none; }
 
 /* ===== 时间轴 ===== */
 .timeline-panel{ margin-bottom: var(--sp-6); }
@@ -304,6 +305,10 @@ h1{
 .block.is-done{ opacity: .66; }
 .block.is-done .block-title{ text-decoration: line-through; text-decoration-thickness: 1px; }
 .block.is-dragging{ transform: scale(1.015); box-shadow: var(--shadow-lift); z-index: 5; transition: none; }
+.block.is-snapped{ box-shadow: 0 0 0 1.5px color-mix(in oklab, var(--accent) 55%, transparent); }
+/* 两块时间首尾相接时：不露缝、相连的圆角收平，看起来是一条连续的安排 */
+.block.is-joined-top{ border-top-left-radius: 4px; border-top-right-radius: 4px; border-top-color: transparent; }
+.block.is-joined-bottom{ border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; border-bottom-color: transparent; }
 .block[data-overlap="1"] .block-title{ font-size: var(--fs-note); }
 .block[data-overlap="1"] .block-check{ display: none; }
 .block[data-overlap="1"] .block-main{ padding-right: var(--sp-1); }
@@ -341,20 +346,29 @@ h1{
 .block.tight .block-check svg{ width: 11px; height: 11px; }
 
 .now-line{ position: absolute; left: 0; right: 0; height: 1px; background: var(--danger); z-index: 3; pointer-events: none; }
-.sleep-band{
+.band{
   position: absolute; left: 0; right: 10px; border-radius: 14px;
-  background: var(--sleep-bg); border: 1px solid var(--sleep-line);
+  background: color-mix(in oklab, var(--c) 8%, transparent);
+  border: 1px solid color-mix(in oklab, var(--c) 22%, transparent);
   pointer-events: none; overflow: hidden;
 }
-.sleep-head{
-  display: flex; align-items: center; gap: var(--sp-3);
-  padding: 16px var(--sp-4); color: var(--sleep-ink);
+.band-head{
+  display: flex; align-items: center; gap: var(--sp-3); width: 100%;
+  padding: 9px var(--sp-4) 0; color: var(--ci); text-align: left; font: inherit;
+  pointer-events: auto; cursor: pointer; -webkit-tap-highlight-color: transparent;
 }
-.sleep-head svg{ width: 18px; height: 18px; flex: none; opacity: .9; }
-.sleep-copy{ display: flex; flex-direction: column; gap: 2px; }
-.sleep-copy strong{ font-size: var(--fs-note); font-weight: 600; letter-spacing: .01em; }
-.sleep-copy span{ font-size: var(--fs-caption); color: var(--sleep-ink-2); font-variant-numeric: tabular-nums; }
+.band-head:active{ background: color-mix(in oklab, var(--c) 8%, transparent); }
+.band-head svg{ width: 14px; height: 14px; flex: none; opacity: .9; }
+.band-copy{ display: flex; flex-direction: row; align-items: baseline; gap: var(--sp-4); min-width: 0; }
+.band-copy strong{ font-size: var(--fs-caption); font-weight: 600; letter-spacing: .01em; flex: none; }
+.band-copy span{ font-size: 11px; color: color-mix(in oklab, var(--ci) 72%, transparent); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .now-dot{ position: absolute; left: -3px; top: -3px; width: 7px; height: 7px; border-radius: 50%; background: var(--danger); }
+/* 拖拽吸附的参考线：只在吸住相邻块/时段边界时闪一下 */
+.snap-line{
+  position: absolute; left: 0; right: 10px; height: 2px; margin-top: -1px; z-index: 4;
+  background: var(--accent); border-radius: 1px; pointer-events: none;
+  box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 18%, transparent);
+}
 
 .tl-hint{
   position: absolute; left: 0; right: 0; display: flex; flex-direction: column; align-items: flex-start; gap: var(--sp-1);
@@ -495,6 +509,39 @@ h1{
 }
 .chip[aria-pressed="true"]{ background: var(--accent-soft); color: var(--accent); font-weight: 600; }
 .chip:active{ background: var(--fill-strong); }
+.field-label-row{ display: flex; align-items: center; justify-content: space-between; gap: var(--sp-5); }
+.text-btn.mini{ min-height: 24px; padding: 0 var(--sp-1); font-size: var(--fs-caption); font-weight: 500; }
+
+.chip-manage{ display: flex; flex-direction: column; }
+.chip-manage-row{ display: flex; align-items: center; gap: var(--sp-5); min-height: 52px; border-top: 1px solid var(--separator); }
+.chip-manage-row:first-child{ border-top: 0; }
+.chip-num{
+  width: 74px; height: 34px; border-radius: 8px; background: var(--fill); border: 1px solid transparent;
+  text-align: center; font-size: var(--fs-body); font-weight: 600; color: var(--label); font-variant-numeric: tabular-nums;
+  -webkit-appearance: none; appearance: textfield;
+}
+.chip-num:focus{ outline: none; border-color: var(--accent); background: var(--surface); }
+.chip-num::-webkit-outer-spin-button, .chip-num::-webkit-inner-spin-button{ -webkit-appearance: none; margin: 0; }
+.chip-unit{ font-size: var(--fs-caption); color: var(--label-2); margin-left: calc(-1 * var(--sp-2)); }
+.chip-preview{ flex: 1; font-size: var(--fs-note); color: var(--label-3); }
+.chip-del{
+  width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
+  background: var(--danger-soft); color: var(--danger); font-size: 18px; line-height: 1; flex: none;
+}
+.chip-del:active{ opacity: .65; }
+.chip-add-row{ display: flex; gap: var(--sp-5); }
+.chip-add-row .field-input{ flex: 1; min-width: 0; }
+.chip-add-row .btn{ flex: none; padding: 0 var(--sp-8); }
+
+.band-row{
+  display: flex; align-items: center; gap: var(--sp-6); width: 100%; min-height: 52px;
+  padding: var(--sp-4) 0; border-top: 1px solid var(--separator); text-align: left;
+}
+.band-row:first-child{ border-top: 0; }
+.band-row-main{ display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+.band-row-main strong{ font-size: var(--fs-sub); font-weight: 500; }
+.band-row-main span{ font-size: var(--fs-caption); color: var(--label-2); font-variant-numeric: tabular-nums; }
+.band-row .tool-chev{ width: 18px; height: 18px; color: var(--label-3); flex: none; }
 
 .switch-row{ display: flex; align-items: center; justify-content: space-between; gap: var(--sp-6); min-height: 32px; }
 .switch-label{ font-size: var(--fs-sub); color: var(--label); }
@@ -729,7 +776,7 @@ iframe[src*="comment.doubao.link"],
     <section class="page-head">
       <div class="day-title-row">
         <h1 id="largeTitle">2026年12月11日</h1>
-        <span class="relative-chip" id="relativeChip">明天</span>
+        <span class="relative-chip" id="relativeChip">今天</span>
       </div>
       <span class="sub-date" id="subDate">下一个节点还没有标记</span>
       <div class="day-marks" id="dayMarks" hidden></div>
@@ -742,7 +789,10 @@ iframe[src*="comment.doubao.link"],
     <section class="panel timeline-panel" aria-label="时间轴">
       <div class="panel-head">
         <div class="panel-title"><h2>时间轴</h2><span id="rangeNote">00:00 至 24:00</span></div>
-        <button class="text-btn" id="nowBtn" hidden>回到现在</button>
+        <div class="panel-actions">
+          <button class="text-btn" id="bandBtn" type="button">固定时段</button>
+          <button class="text-btn" id="nowBtn" hidden>回到现在</button>
+        </div>
       </div>
       <p class="tl-tip">按住拖动换时间，拖底边改结束，拖右边缘缩成半宽。</p>
       <div class="tl-wrap">
@@ -837,6 +887,12 @@ iframe[src*="comment.doubao.link"],
     var h = Math.floor(min / 60), r = min % 60;
     return r ? h + ' 小时 ' + r + ' 分' : h + ' 小时';
   }
+  function chipLabel(n){
+    if (n < 60) return n + ' 分钟';
+    if (n % 60 === 0) return (n / 60) + ' 小时';
+    if (n % 30 === 0) return (n / 60).toFixed(1) + ' 小时';
+    return fmtDur(n);
+  }
   function keyOf(d){ return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); }
   function parseKey(k){
     var parts = String(k).split('-');
@@ -890,8 +946,47 @@ iframe[src*="comment.doubao.link"],
   function dayLabel(k){ return relLabel(k) || monthDay(k); }
 
   /* ===== 数据 ===== */
-  var store = { v: 1, days: {} };
-  var viewKey = keyOf(addDays(new Date(), 1));
+  var DEFAULT_DUR_CHIPS = [30, 60, 90, 120];
+  function defaultBands(){
+    return [
+      { id: 'b-sleep', label: '睡眠', start: 0, end: 8 * 60, color: 'indigo' },
+      { id: 'b-noon', label: '午休', start: 12 * 60, end: 14 * 60, color: 'orange' }
+    ];
+  }
+  function normalizeBands(raw){
+    if (!Array.isArray(raw)) return defaultBands();
+    var out = [];
+    raw.forEach(function(b){
+      if (!b) return;
+      var s = clamp(parseInt(b.start, 10) || 0, 0, MAX_END - 5);
+      var e = clamp(parseInt(b.end, 10) || 0, s + 5, MAX_END);
+      if (e - s < 5) return;
+      out.push({
+        id: typeof b.id === 'string' && b.id ? b.id : uid(),
+        label: String(b.label || '时段').slice(0, 6),
+        start: s, end: e,
+        color: COLORS.indexOf(b.color) >= 0 ? b.color : 'gray'
+      });
+    });
+    out.sort(function(a, b){ return a.start - b.start; });
+    return out.slice(0, 6);
+  }
+  function normalizePrefs(raw){
+    var list = raw && Array.isArray(raw.durChips) ? raw.durChips : DEFAULT_DUR_CHIPS;
+    var out = [];
+    list.forEach(function(n){
+      n = parseInt(n, 10);
+      if (!(n >= 5 && n <= 600) || out.indexOf(n) >= 0) return;
+      out.push(n);
+    });
+    if (!out.length) out = DEFAULT_DUR_CHIPS.slice();
+    out.sort(function(a, b){ return a - b; });
+    return { durChips: out.slice(0, 8) };
+  }
+
+  var store = { v: 1, days: {}, bands: defaultBands(), prefs: normalizePrefs() };
+  var todayAnchor = todayKey();   /* 打开时落在的那一天：今天 */
+  var viewKey = todayAnchor;
 
   function normalizeDay(raw){
     if (!raw || typeof raw !== 'object') return null;
@@ -946,7 +1041,7 @@ iframe[src*="comment.doubao.link"],
         var d = normalizeDay(data.days[k]);
         if (d && /^\d{4}-\d{2}-\d{2}$/.test(k)) days[k] = d;
       });
-      store = { v: 1, days: days };
+      store = { v: 1, days: days, bands: normalizeBands(data.bands), prefs: normalizePrefs(data.prefs) };
     } catch (e) { /* 无痕模式或存储被禁用时按空数据处理 */ }
   }
 
@@ -1091,7 +1186,23 @@ iframe[src*="comment.doubao.link"],
     return sorted;
   }
 
+  function bandIcon(band){
+    if (/睡|眠/.test(band.label)) {
+      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.6A8.6 8.6 0 0 1 9.4 3.8a8.6 8.6 0 1 0 10.8 10.8Z"/></svg>';
+    }
+    if (/午|休|饭/.test(band.label)) {
+      return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9h12v5.5A4.5 4.5 0 0 1 11.5 19h-3A4.5 4.5 0 0 1 4 14.5V9Z"/><path d="M16 10.5h1.8a2.75 2.75 0 0 1 0 5.5H16"/><path d="M4 21h13"/></svg>';
+    }
+    return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8.2"/><path d="M12 7.6V12l3 2"/></svg>';
+  }
+
+  function ensureMeta(){
+    if (!Array.isArray(store.bands)) store.bands = defaultBands();
+    if (!store.prefs || !Array.isArray(store.prefs.durChips)) store.prefs = normalizePrefs(store.prefs);
+  }
+
   function renderTimeline(){
+    ensureMeta();
     var tl = $('#timeline');
     var day = dayOf(viewKey);
     var range = rangeOf(day.blocks);
@@ -1112,17 +1223,20 @@ iframe[src*="comment.doubao.link"],
     html += '<div class="tl-lines" style="height:' + totalH + 'px"></div>';
     html += lines;
     html += '<div class="tl-body" id="tlBody" style="height:' + totalH + 'px">';
-    var sleepStart = Math.max(range.start, 0);
-    var sleepEnd = Math.min(range.end, 8 * 60);
-    if (sleepEnd > sleepStart) {
-      var sbTop = topPad + (sleepStart - range.start) / 60 * hourH;
-      var sbH = (sleepEnd - sleepStart) / 60 * hourH;
-      html += '<div class="sleep-band" style="top:' + sbTop + 'px;height:' + sbH + 'px" role="note" aria-label="睡眠时间 00:00 到 08:00">' +
-        '<div class="sleep-head">' +
-        '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20.2 14.6A8.6 8.6 0 0 1 9.4 3.8a8.6 8.6 0 1 0 10.8 10.8Z"/></svg>' +
-        '<div class="sleep-copy"><strong>睡眠</strong><span>00:00 – 08:00</span></div>' +
-        '</div></div>';
-    }
+    var bands = (store.bands || []).slice().sort(function(a, b){ return a.start - b.start; });
+    bands.forEach(function(band){
+      var s = Math.max(range.start, band.start);
+      var e = Math.min(range.end, band.end);
+      if (e <= s) return;
+      var bTop = topPad + (s - range.start) / 60 * hourH;
+      var bH = (e - s) / 60 * hourH;
+      html += '<div class="band c-' + band.color + '" data-band="' + esc(band.id) + '" style="top:' + bTop + 'px;height:' + bH + 'px" role="note">' +
+        '<button class="band-head" type="button" aria-label="' + esc(band.label) + ' ' + fmtTime(band.start) + ' 到 ' + fmtTime(band.end) + '，点击修改">' +
+        bandIcon(band) +
+        '<span class="band-copy"><strong>' + esc(band.label) + '</strong><span>' + fmtTime(band.start) + ' – ' + fmtTime(band.end) + '</span></span>' +
+        '</button></div>';
+    });
+    html += '<div class="snap-line" id="snapLine" hidden></div>';
 
     if (isToday && nowMin >= range.start && nowMin <= range.end) {
       var nowTop = (nowMin - range.start) / 60 * hourH;
@@ -1131,16 +1245,25 @@ iframe[src*="comment.doubao.link"],
 
     var ordered = layoutColumns(day.blocks.map(function(b){ return Object.assign({}, b); }));
     ordered.forEach(function(b){
+      b._joinTop = ordered.some(function(o){
+        return o !== b && o._col === b._col && o._cols === b._cols && !!o.half === !!b.half && Math.abs(o.end - b.start) <= 0.5;
+      });
+      b._joinBottom = ordered.some(function(o){
+        return o !== b && o._col === b._col && o._cols === b._cols && !!o.half === !!b.half && Math.abs(o.start - b.end) <= 0.5;
+      });
+    });
+    ordered.forEach(function(b){
       var top = (b.start - range.start) / 60 * hourH;
       var height = Math.max(26, (b.end - b.start) / 60 * hourH);
       var cols = b._cols || 1;
       var col = b._col || 0;
       var f = cols > 1 ? col / cols : 0;
       var wf = cols > 1 ? 1 / cols : (b.half ? 0.5 : 1);
-      var style = 'top:' + top + 'px;height:' + Math.max(26, height - 2) + 'px;' +
+      var style = 'top:' + top + 'px;height:' + Math.max(26, height - (b._joinBottom ? 0 : 2)) + 'px;' +
         'left:calc((100% - 6px) * ' + f.toFixed(4) + ');' +
         'width:calc((100% - 6px) * ' + wf + ' - 5px);';
-      var cls = 'block c-' + b.color + (b.done ? ' is-done' : '') + (height < 42 ? ' is-short' : '') + (height < 34 ? ' tight' : '');
+      var cls = 'block c-' + b.color + (b.done ? ' is-done' : '') + (height < 42 ? ' is-short' : '') + (height < 34 ? ' tight' : '') +
+        (b._joinTop ? ' is-joined-top' : '') + (b._joinBottom ? ' is-joined-bottom' : '');
       html += '<div class="' + cls + '" data-id="' + esc(b.id) + '"' + (cols > 1 ? ' data-overlap="1"' : '') +
         ' role="button" tabindex="0" aria-label="' + esc(b.title) + '，' + fmtTime(b.start) + ' 至 ' + fmtTime(b.end) + '"' +
         ' style="' + style + '">' +
@@ -1242,6 +1365,9 @@ iframe[src*="comment.doubao.link"],
   var sheetCancel = $('#sheetCancel');
   var sheetKind = null;
   var edit = null;
+  var bandEdit = null;
+  var bandReturn = false;
+  var chipsReturn = false;
   var pendingImport = null;
   var pendingTopic = '';
 
@@ -1252,21 +1378,35 @@ iframe[src*="comment.doubao.link"],
     sheetLayer.hidden = false;
     if (sheetBody) sheetBody.scrollTop = 0;
     requestAnimationFrame(function(){ sheetLayer.classList.add('is-open'); });
-    sheetSave.hidden = (kind !== 'item');
-    sheetCancel.textContent = (kind === 'item') ? '取消' : '完成';
+    sheetSave.hidden = !(kind === 'item' || kind === 'band');
+    sheetCancel.textContent = (kind === 'item' || kind === 'band') ? '取消' : '完成';
   }
   var closeTimer = null;
   function closeSheet(){
     sheetLayer.classList.remove('is-open');
     clearTimeout(closeTimer);
     closeTimer = setTimeout(function(){
-      sheetLayer.hidden = true; sheetBody.innerHTML = ''; sheetKind = null; edit = null;
+      sheetLayer.hidden = true; sheetBody.innerHTML = ''; sheetKind = null; edit = null; bandEdit = null;
       if (remoteRenderPending) flushRemoteRender();
     }, 320);
   }
 
   $('#scrim').addEventListener('click', closeSheet);
-  sheetCancel.addEventListener('click', closeSheet);
+  sheetCancel.addEventListener('click', function(){
+    if (sheetKind === 'chips' && chipsReturn) {
+      chipsReturn = false;
+      renderItemSheet();
+      openSheet('item');
+      return;
+    }
+    if (sheetKind === 'band' && bandReturn) {
+      bandReturn = false;
+      renderBandsSheet();
+      openSheet('bands');
+      return;
+    }
+    closeSheet();
+  });
 
   /* ===== 编辑弹层 ===== */
   function nextStart(day){
@@ -1317,6 +1457,7 @@ iframe[src*="comment.doubao.link"],
   }
 
   function renderItemSheet(){
+    ensureMeta();
     sheetTitle.textContent = edit.id ? '编辑安排' : '新建安排';
     var isSched = edit.mode === 'scheduled';
     sheetBody.innerHTML =
@@ -1330,15 +1471,17 @@ iframe[src*="comment.doubao.link"],
         '<button class="seg-btn" type="button" role="tab" data-mode="pool" aria-selected="' + (!isSched ? 'true' : 'false') + '">先放清单</button>' +
       '</div>' +
       '<div class="field" id="schedFields"' + (isSched ? '' : ' hidden') + '>' +
-        '<span class="field-label">时间</span>' +
+        '<div class="field-label-row"><span class="field-label">时间</span>' +
+          '<button class="text-btn mini" type="button" id="editChips">自定义常用时长</button>' +
+        '</div>' +
         '<div class="time-row">' +
           '<label class="time-box"><span>开始</span><input class="tinput" id="fStart" type="time" step="300" value="' + fmtTime(edit.start) + '"></label>' +
           '<span class="time-dash">–</span>' +
           '<label class="time-box"><span>结束</span><input class="tinput" id="fEnd" type="time" step="300" value="' + fmtTime(Math.max(edit.end, edit.start + 5)) + '"></label>' +
         '</div>' +
         '<div class="chips" id="durChips">' +
-          [30, 60, 90, 120].map(function(n){
-            return '<button class="chip" type="button" data-dur="' + n + '">' + (n < 60 ? n + ' 分钟' : (n / 60) + ' 小时') + '</button>';
+          store.prefs.durChips.map(function(n){
+            return '<button class="chip" type="button" data-dur="' + n + '">' + chipLabel(n) + '</button>';
           }).join('') +
         '</div>' +
       '</div>' +
@@ -1417,6 +1560,8 @@ iframe[src*="comment.doubao.link"],
         syncChips();
       });
     });
+    var editChipsBtn = $('#editChips');
+    if (editChipsBtn) editChipsBtn.addEventListener('click', function(){ collect(); openChipsSheet(); });
     $$('.chip[data-mins]', sheetBody).forEach(function(chip){
       chip.addEventListener('click', function(){
         edit.mins = parseInt(chip.dataset.mins, 10);
@@ -1460,6 +1605,197 @@ iframe[src*="comment.doubao.link"],
     var e = parseHM($('#fEnd') ? $('#fEnd').value : '') || edit.end;
     $$('.chip[data-dur]', sheetBody).forEach(function(c){
       c.setAttribute('aria-pressed', (e - s) === parseInt(c.dataset.dur, 10) ? 'true' : 'false');
+    });
+  }
+
+  /* ===== 常用时长：自己增删改 ===== */
+  function openChipsSheet(){
+    chipsReturn = true;
+    renderChipsSheet();
+    openSheet('chips');
+  }
+  function saveChips(next){
+    store.prefs = normalizePrefs({ durChips: next });
+    persist();
+    publishPrefs();
+  }
+  function renderChipsSheet(){
+    sheetTitle.textContent = '常用时长';
+    var list = store.prefs.durChips;
+    var html = '<p class="sheet-note">编辑安排时，这些按钮可以一键把时长设成对应值。直接改数字就能调整，点右侧减号删掉，下面可以加新的，最多 8 个。</p>' +
+      '<div class="chip-manage">';
+    list.forEach(function(n){
+      html += '<div class="chip-manage-row">' +
+        '<input class="chip-num" type="number" inputmode="numeric" min="5" max="600" step="5" value="' + n + '" data-old="' + n + '" aria-label="时长，分钟">' +
+        '<span class="chip-unit">分钟</span>' +
+        '<span class="chip-preview">' + (n < 60 ? '' : '= ' + chipLabel(n)) + '</span>' +
+        '<button class="chip-del" type="button" data-del="' + n + '" aria-label="删除 ' + chipLabel(n) + '">−</button>' +
+      '</div>';
+    });
+    html += '</div>' +
+      '<div class="field"><span class="field-label">添加一个时长</span>' +
+        '<div class="chip-add-row">' +
+          '<input class="field-input" id="chipMin" type="number" inputmode="numeric" min="5" max="600" step="5" placeholder="分钟，比如 45">' +
+          '<button class="btn" type="button" id="chipAdd">添加</button>' +
+        '</div>' +
+        '<span class="field-error" id="chipErr" hidden>填 5 到 600 之间的分钟数</span>' +
+      '</div>';
+    sheetBody.innerHTML = html;
+    $$('.chip-num', sheetBody).forEach(function(inp){
+      inp.addEventListener('change', function(){
+        var old = parseInt(inp.dataset.old, 10);
+        var n = parseInt(inp.value, 10);
+        if (!(n >= 5 && n <= 600)) { inp.value = old; toast('填 5 到 600 之间的分钟数'); return; }
+        if (n === old) return;
+        if (store.prefs.durChips.indexOf(n) >= 0) { inp.value = old; toast('这个时长已经有了'); return; }
+        saveChips(store.prefs.durChips.map(function(x){ return x === old ? n : x; }));
+        renderChipsSheet();
+      });
+    });
+    $$('.chip-del', sheetBody).forEach(function(btn){
+      btn.addEventListener('click', function(){
+        var n = parseInt(btn.dataset.del, 10);
+        var next = store.prefs.durChips.filter(function(x){ return x !== n; });
+        if (!next.length) { toast('至少留一个常用时长'); return; }
+        saveChips(next);
+        renderChipsSheet();
+      });
+    });
+    function addChip(){
+      var input = $('#chipMin');
+      var n = parseInt(input.value, 10);
+      var err = $('#chipErr');
+      if (!(n >= 5 && n <= 600)) { if (err) err.hidden = false; if (input) input.focus(); return; }
+      if (err) err.hidden = true;
+      if (store.prefs.durChips.indexOf(n) >= 0) { toast('这个时长已经有了'); return; }
+      if (store.prefs.durChips.length >= 8) { toast('最多 8 个，先删一个再加'); return; }
+      saveChips(store.prefs.durChips.concat(n));
+      renderChipsSheet();
+    }
+    var add = $('#chipAdd');
+    if (add) add.addEventListener('click', addChip);
+    var input = $('#chipMin');
+    if (input) input.addEventListener('keydown', function(e){ if (e.key === 'Enter') { e.preventDefault(); addChip(); } });
+  }
+
+  /* ===== 固定时段：睡眠 / 午休都能改 ===== */
+  var BAND_COLORS = ['indigo', 'blue', 'teal', 'green', 'orange', 'yellow', 'pink', 'purple', 'gray'];
+  function openBandsSheet(){
+    bandReturn = false;
+    renderBandsSheet();
+    openSheet('bands');
+  }
+  function renderBandsSheet(){
+    sheetTitle.textContent = '固定时段';
+    var bands = (store.bands || []).slice().sort(function(a, b){ return a.start - b.start; });
+    var html = '<p class="sheet-note">睡眠、午休这类不占安排的时间段，会作为底色铺在时间轴上。点一条可以改名称、起止时间或颜色。</p><div class="rows" style="padding:0">';
+    if (!bands.length) {
+      html += '<div class="empty"><span class="empty-title">还没有固定时段</span><span class="empty-text">加上睡眠或午休，时间轴会更有节奏。</span></div>';
+    }
+    bands.forEach(function(b){
+      html += '<button class="band-row" type="button" data-band="' + esc(b.id) + '">' +
+        '<span class="swatch-dot c-' + b.color + '"></span>' +
+        '<span class="band-row-main"><strong>' + esc(b.label) + '</strong><span>' + fmtTime(b.start) + ' – ' + fmtTime(b.end) + '</span></span>' +
+        '<svg class="tool-chev" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 5.5 15.5 12 9 18.5"/></svg>' +
+        '</button>';
+    });
+    html += '</div><div class="field"><button class="btn block-wide" type="button" id="bandAdd">添加固定时段</button></div>';
+    sheetBody.innerHTML = html;
+    $$('.band-row', sheetBody).forEach(function(row){
+      row.addEventListener('click', function(){ openBandEditor(row.dataset.band); });
+    });
+    var add = $('#bandAdd');
+    if (add) add.addEventListener('click', function(){ openBandEditor(null); });
+  }
+  function openBandEditor(id){
+    var src = null;
+    (store.bands || []).forEach(function(b){ if (b.id === id) src = b; });
+    bandEdit = src
+      ? { id: src.id, label: src.label, start: src.start, end: src.end, color: src.color }
+      : { id: null, label: '', start: 12 * 60, end: 14 * 60, color: 'orange' };
+    bandReturn = true;
+    renderBandSheet();
+    openSheet('band');
+  }
+  function renderBandSheet(){
+    sheetTitle.textContent = bandEdit.id ? '编辑固定时段' : '新建固定时段';
+    sheetBody.innerHTML =
+      '<div class="field">' +
+        '<label class="field-label" for="bLabel">名称</label>' +
+        '<input class="field-input" id="bLabel" maxlength="6" placeholder="例如：午休" value="' + esc(bandEdit.label) + '">' +
+        '<span class="field-error" id="bErr" hidden>给这个时段起个名字</span>' +
+      '</div>' +
+      '<div class="field"><span class="field-label">时间</span>' +
+        '<div class="time-row">' +
+          '<label class="time-box"><span>开始</span><input class="tinput" id="bStart" type="time" step="300" value="' + fmtTime(bandEdit.start) + '"></label>' +
+          '<span class="time-dash">–</span>' +
+          '<label class="time-box"><span>结束</span><input class="tinput" id="bEnd" type="time" step="300" value="' + fmtTime(bandEdit.end) + '"></label>' +
+        '</div>' +
+        '<span class="field-error" id="bTimeErr" hidden>结束要晚于开始</span>' +
+      '</div>' +
+      '<div class="field"><span class="field-label">颜色</span><div class="swatches">' +
+        BAND_COLORS.map(function(c){
+          return '<button class="swatch c-' + c + '" type="button" data-color="' + c + '" aria-label="' + COLOR_NAMES[c] + '" aria-pressed="' + (bandEdit.color === c ? 'true' : 'false') + '"></button>';
+        }).join('') +
+      '</div></div>' +
+      '<p class="sheet-note">固定时段只是底色，不会挡住安排。在时间轴上点它的名称，也能直接进来改。</p>' +
+      (bandEdit.id ? '<div class="field"><button class="btn danger block-wide" type="button" id="bandDel">删除这个时段</button></div>' : '');
+    var lbl = $('#bLabel');
+    lbl.addEventListener('input', function(){ this.classList.remove('is-error'); $('#bErr').hidden = true; });
+    $$('.swatch', sheetBody).forEach(function(sw){
+      sw.addEventListener('click', function(){
+        bandEdit.color = sw.dataset.color;
+        $$('.swatch', sheetBody).forEach(function(s){ s.setAttribute('aria-pressed', s === sw ? 'true' : 'false'); });
+      });
+    });
+    var del = $('#bandDel');
+    if (del) del.addEventListener('click', function(){ removeBand(bandEdit.id); });
+    sheetSave.onclick = commitBand;
+  }
+  function commitBand(){
+    if (!bandEdit) return;
+    var labelEl = $('#bLabel');
+    var label = labelEl.value.trim();
+    if (!label) {
+      labelEl.classList.add('is-error');
+      $('#bErr').hidden = false;
+      labelEl.focus({ preventScroll: true });
+      return;
+    }
+    var s = parseHM($('#bStart').value) || bandEdit.start;
+    var e = parseHM($('#bEnd').value) || bandEdit.end;
+    if (e <= s) { $('#bTimeErr').hidden = false; return; }
+    $('#bTimeErr').hidden = true;
+    if (bandEdit.id) {
+      (store.bands || []).forEach(function(b){
+        if (b.id !== bandEdit.id) return;
+        b.label = label.slice(0, 6); b.start = s; b.end = e; b.color = bandEdit.color;
+      });
+    } else {
+      store.bands.push({ id: uid(), label: label.slice(0, 6), start: s, end: e, color: bandEdit.color });
+    }
+    store.bands = normalizeBands(store.bands);
+    persist();
+    publishPrefs();
+    renderAll();
+    closeSheet();
+    toast('已保存「' + label.slice(0, 6) + '」');
+  }
+  function removeBand(id){
+    var idx = -1, removed = null;
+    (store.bands || []).forEach(function(b, i){ if (b.id === id) { idx = i; removed = b; } });
+    if (!removed) return;
+    store.bands.splice(idx, 1);
+    persist();
+    publishPrefs();
+    renderAll();
+    closeSheet();
+    toast('已删除「' + removed.label + '」', function(){
+      store.bands.splice(idx, 0, removed);
+      store.bands = normalizeBands(store.bands);
+      persist();
+      publishPrefs();
+      renderAll();
     });
   }
 
@@ -1617,6 +1953,36 @@ iframe[src*="comment.doubao.link"],
   }
   function preventScroll(e){ if (dragState) e.preventDefault(); }
 
+  function snapPoints(excludeId){
+    var pts = [];
+    var day = dayOf(viewKey);
+    day.blocks.forEach(function(b){
+      if (b.id === excludeId) return;
+      pts.push(b.start, b.end);
+    });
+    (store.bands || []).forEach(function(band){
+      if (band.start > 0) pts.push(band.start);
+      if (band.end < MAX_END) pts.push(band.end);
+    });
+    return pts;
+  }
+  function nearestSnap(v, pts, tol){
+    var best = null, dist = tol;
+    pts.forEach(function(p){
+      var d = Math.abs(p - v);
+      if (d <= dist) { dist = d; best = p; }
+    });
+    return best;
+  }
+  function showSnapLine(min){
+    var line = document.getElementById('snapLine');
+    if (!line) return;
+    if (min == null) { line.hidden = true; return; }
+    var range = rangeOf(dayOf(viewKey).blocks);
+    line.hidden = false;
+    line.style.top = ((min - range.start) / 60 * HOUR_PX) + 'px';
+  }
+
   function onDown(e){
     if (e.button !== undefined && e.button !== 0) return;
     var blockEl = e.target.closest ? e.target.closest('.block') : null;
@@ -1701,6 +2067,30 @@ iframe[src*="comment.doubao.link"],
       s = dragState.start0;
       en = clamp(dragState.end0 + dmin, s + 10, MAX_END);
     }
+    /* 磁性吸附：靠近相邻安排的起止、或者睡眠/午休这类固定时段的边界时，自动吸上去 */
+    var pts = dragState.snapPts || (dragState.snapPts = snapPoints(dragState.item.id));
+    var tol = Math.max(3, Math.min(12, 10 / ppm));
+    var snapped = null;
+    if (dragState.mode === 'move') {
+      var dur0 = dragState.end0 - dragState.start0;
+      var candS = nearestSnap(s, pts, tol);
+      var candE = nearestSnap(en, pts, tol);
+      if (candS != null && candS <= 1439 - dur0 && (candE == null || Math.abs(candS - s) <= Math.abs(candE - en))) {
+        s = candS; en = candS + dur0; snapped = candS;
+      } else if (candE != null) {
+        s = clamp(candE - dur0, 0, 1439 - dur0); en = s + dur0; snapped = candE;
+      }
+    } else {
+      var cand = nearestSnap(en, pts, tol);
+      if (cand != null && cand >= s + 10) { en = cand; snapped = cand; }
+    }
+    if (snapped != null && snapped !== dragState.snapAt) {
+      dragState.snapAt = snapped;
+      if (navigator.vibrate) { try { navigator.vibrate(6); } catch (err) {} }
+    }
+    dragState.snapAt = snapped;
+    dragState.el.classList.toggle('is-snapped', snapped != null);
+    showSnapLine(snapped);
     var el = dragState.el;
     var range = rangeOf(dayOf(viewKey).blocks);
     el.style.top = ((s - range.start) / 60 * HOUR_PX) + 'px';
@@ -1726,6 +2116,8 @@ iframe[src*="comment.doubao.link"],
     if (!dragState) return;
     var st = dragState;
     st.el.classList.remove('is-dragging');
+    st.el.classList.remove('is-snapped');
+    showSnapLine(null);
     dragState = null;
     if (st.mode === 'width') {
       if (st.liveHalf != null) {
@@ -1762,6 +2154,11 @@ iframe[src*="comment.doubao.link"],
   /* ===== 点击与手势 ===== */
   $('#timeline').addEventListener('click', function(e){
     if (Date.now() < suppressUntil) return;
+    var bandHead = e.target.closest('.band-head');
+    if (bandHead) {
+      var bandEl = bandHead.closest('.band');
+      if (bandEl) { openBandEditor(bandEl.dataset.band); return; }
+    }
     if (e.target.closest('.block-check')) {
       var blk = e.target.closest('.block');
       if (blk) toggleDone(blk.dataset.id);
@@ -1821,19 +2218,22 @@ iframe[src*="comment.doubao.link"],
   $('#nextBtn').addEventListener('click', function(){ shiftDay(1); });
   $('#dateBtn').addEventListener('click', openDateSheet);
   $('#markBtn').addEventListener('click', openMarkSheet);
-  $('#nowBtn') && $('#nowBtn').addEventListener('click', function(){
+  function jumpToNow(smooth){
     var min = new Date().getHours() * 60 + new Date().getMinutes();
     var host = $('#scrollHost');
     var range = rangeOf(dayOf(viewKey).blocks);
     var y = (min - range.start) / 60 * HOUR_PX;
+    var behavior = smooth ? 'smooth' : 'auto';
     var canInner = host && host.scrollHeight > host.clientHeight + 8;
     if (canInner) {
-      host.scrollTo({ top: Math.max(0, y - 140), behavior: 'smooth' });
+      host.scrollTo({ top: Math.max(0, y - 140), behavior: behavior });
     } else {
       var tlTop = $('#timeline').getBoundingClientRect().top + window.scrollY;
-      window.scrollTo({ top: Math.max(0, tlTop + y - 120), behavior: 'smooth' });
+      window.scrollTo({ top: Math.max(0, tlTop + y - 120), behavior: behavior });
     }
-  });
+  }
+  $('#nowBtn') && $('#nowBtn').addEventListener('click', function(){ jumpToNow(true); });
+  $('#bandBtn') && $('#bandBtn').addEventListener('click', openBandsSheet);
   document.addEventListener('keydown', function(e){
     if (e.key === 'Escape' && sheetKind) closeSheet();
     if (e.key === 'ArrowLeft' && !sheetKind && !e.target.closest('input,textarea')) shiftDay(-1);
@@ -2100,6 +2500,8 @@ iframe[src*="comment.doubao.link"],
       if (!has(cur) && has(inc)) { store.days[k] = inc; updated++; return; }
       if ((inc.updatedAt || 0) > (cur.updatedAt || 0)) { store.days[k] = inc; updated++; }
     });
+    if (Array.isArray(incoming.bands)) store.bands = normalizeBands(incoming.bands);
+    if (incoming.prefs && typeof incoming.prefs === 'object') store.prefs = normalizePrefs(incoming.prefs);
     if (added || updated) { syncMute = true; persist(); syncMute = false; }
     return { added: added, updated: updated };
   }
@@ -2272,6 +2674,18 @@ iframe[src*="comment.doubao.link"],
     if (m.k === 'day' && typeof m.d === 'string') {
       if (applyRemoteDay(m.d, m.v)) sync.lastAt = Date.now();
     }
+    if (m.k === 'prefs' && m.v && typeof m.v === 'object') {
+      var at = parseInt(m.at, 10) || 0;
+      if (at > (sync.prefsAt || 0)) {
+        sync.prefsAt = at;
+        if (Array.isArray(m.v.bands)) store.bands = normalizeBands(m.v.bands);
+        if (m.v.prefs && typeof m.v.prefs === 'object') store.prefs = normalizePrefs(m.v.prefs);
+        syncMute = true;
+        try { persist(); } catch (e) {}
+        syncMute = false;
+        if (!sheetKind) renderAll();
+      }
+    }
     if (time) sync.lastAt = Math.max(sync.lastAt, time * 1000);
     updateSyncUI();
   }
@@ -2324,6 +2738,20 @@ iframe[src*="comment.doubao.link"],
     sync.queue[key] = true;
     clearTimeout(sync.timer);
     sync.timer = setTimeout(flushSyncPush, 450);
+  }
+  function publishPrefs(){
+    if (!sync.topic || !(store.bands || store.prefs)) return;
+    var body;
+    try {
+      body = JSON.stringify({ k: 'prefs', at: Date.now(), v: { bands: store.bands || [], prefs: store.prefs || {} } });
+    } catch (e) { return; }
+    if (body.length > 3900) return;
+    fetch(syncChannelUrl(''), {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: body,
+      cache: 'no-store'
+    }).catch(function(){});
   }
   function flushSyncPush(){
     var keys = Object.keys(sync.queue);
@@ -2510,7 +2938,7 @@ iframe[src*="comment.doubao.link"],
         var blob = new Blob([JSON.stringify(store, null, 2)], { type: 'application/json' });
         var a = document.createElement('a');
         a.href = URL.createObjectURL(blob);
-        a.download = '明天计划备份.json';
+        a.download = '任意计划备份.json';
         document.body.appendChild(a);
         a.click();
         setTimeout(function(){ URL.revokeObjectURL(a.href); a.remove(); }, 1000);
@@ -2560,7 +2988,7 @@ iframe[src*="comment.doubao.link"],
         saveSyncTopic('');
         setSyncStatus('off');
       }
-      store = { v: 1, days: {} };
+      store = { v: 1, days: {}, bands: defaultBands(), prefs: normalizePrefs() };
       try { localStorage.removeItem(STORE_KEY); } catch (e) {}
       armed = false;
       closeSheet();
@@ -2653,7 +3081,16 @@ iframe[src*="comment.doubao.link"],
 
   /* ===== 启动 ===== */
   function refreshToday(){
-    if (viewKey === keyOf(addDays(new Date(), 1))) renderHeader();
+    if (viewKey === todayKey()) renderHeader();
+  }
+  /* 一直停在「今天」时跨过零点：自动跟到新的一天；用户自己翻到别的日期就不动 */
+  function rolloverToday(){
+    var t = todayKey();
+    if (t === todayAnchor) return false;
+    if (viewKey === todayAnchor) viewKey = t;
+    todayAnchor = t;
+    renderAll();
+    return true;
   }
   sheetBody.addEventListener('focusin', function(e){
     var t = e.target;
@@ -2666,8 +3103,7 @@ iframe[src*="comment.doubao.link"],
 
   document.addEventListener('visibilitychange', function(){
     if (document.hidden) return;
-    refreshToday();
-    renderTimeline();
+    if (!rolloverToday()) { refreshToday(); renderTimeline(); }
     if (sync.topic) {
       if (!sync.es || sync.es.readyState === 2) startSync();
       else fetchRecent();
@@ -2676,7 +3112,9 @@ iframe[src*="comment.doubao.link"],
   window.addEventListener('online', function(){ if (sync.topic) startSync(); });
   window.addEventListener('offline', function(){ if (sync.topic) setSyncStatus('error'); });
   setInterval(function(){
-    if (!document.hidden && !dragState && !pending && viewKey === todayKey()) renderTimeline();
+    if (document.hidden || dragState || pending) return;
+    if (rolloverToday()) return;
+    if (viewKey === todayKey()) renderTimeline();
   }, 60000);
 
   loadStore();
