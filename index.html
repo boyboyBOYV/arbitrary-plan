@@ -12,9 +12,7 @@
 <title>任意计划</title>
 <meta name="description" content="记录每天要做的事，用可以拖动的时间轴排好一天的安排。数据保存在本机，开启自动同步后，iPhone 与 Windows 打开同一页就会实时同步。">
 <meta name="mobile-web-app-capable" content="yes">
-<link rel="icon" type="image/png" sizes="32x32" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/H0pXbWk98obAPExaVzJc6FA2n1e">
-<link rel="icon" type="image/png" sizes="192x192" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/KGZjbNLIKoUL1Zx9ZxlcfmubnTf">
-<link rel="apple-touch-icon" sizes="180x180" href="https://media.doubao.com/space/api/box/stream/download/all_by_mount_point/XEmDbPJXbog8Jdxk1Zlcsf6XnJg">
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23007AFF'/%3E%3Crect x='16' y='16' width='12' height='32' rx='5' fill='%23fff'/%3E%3Crect x='34' y='24' width='14' height='24' rx='5' fill='%23A8D1FF'/%3E%3C/svg%3E">
 <style>
 /* Hallmark · shape: app screen · genre: modern-minimal · theme: apple system (by request) · scope: app · v2.0.0
  * pre-emit critique: P4 H4 E4 S4 R5 V4 · weakest: S — the plan screen is the product, so the timeline carries it, not a dashboard of cards
@@ -310,10 +308,11 @@ h1{
 .block.is-joined-top{ border-top-left-radius: 4px; border-top-right-radius: 4px; border-top-color: transparent; }
 .block.is-joined-bottom{ border-bottom-left-radius: 4px; border-bottom-right-radius: 4px; border-bottom-color: transparent; }
 .block[data-overlap="1"] .block-title{ font-size: var(--fs-note); }
-.block[data-overlap="1"] .block-check{ display: none; }
+.block[data-overlap="1"] .block-check{ width: 18px; height: 18px; min-width: 18px; }
+.block[data-cols="3"] .block-check{ display: none; }
 .block[data-overlap="1"] .block-main{ padding-right: var(--sp-1); }
 .block-check{
-  position: relative; z-index: 2;
+  position: relative; z-index: 4; margin-right: 10px;
   flex: none; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid var(--ci);
   display: grid; place-items: center; color: transparent; background: transparent; min-width: 22px;
 }
@@ -325,13 +324,22 @@ h1{
 }
 .block-handle::after{ content: ""; width: 18px; height: 2px; border-radius: 1px; background: color-mix(in oklab, var(--ci) 30%, transparent); }
 .block-w{
-  position: absolute; right: 0; top: 0; bottom: 0; width: 14px;
-  cursor: ew-resize; touch-action: none; z-index: 3;
+  position: absolute; right: 0; top: 0; bottom: 0; width: 12px;
+  cursor: ew-resize; touch-action: none; z-index: 2;
 }
 .block-w::after{
-  content: ""; position: absolute; right: 5px; top: 50%; width: 2px; height: 18px;
+  content: ""; position: absolute; right: 4px; top: 50%; width: 2px; height: 18px;
   transform: translateY(-50%); border-radius: 1px;
-  background: color-mix(in oklab, var(--ci) 30%, transparent);
+  background: color-mix(in oklab, var(--ci) 32%, transparent);
+}
+.free-gap{
+  position: absolute; left: 4px; right: 8px; z-index: 0; pointer-events: none;
+  display: flex; align-items: center; justify-content: flex-end; padding-right: 8px;
+  font-size: 10.5px; font-weight: 500; color: var(--text-3, rgba(60,60,67,.45)); opacity: .75;
+}
+.replan-btn{
+  border: 0; background: color-mix(in oklab, var(--accent) 12%, transparent); color: var(--accent);
+  border-radius: 999px; font-size: 11.5px; font-weight: 600; padding: 3px 9px; cursor: pointer; margin-left: 6px;
 }
 .lane-ghost{
   position: absolute; z-index: 1; display: flex; align-items: center; justify-content: center;
@@ -745,9 +753,6 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   .page{ padding: 0 var(--sp-9); }
 }
 /* 隐藏平台在发布页注入的「豆包 AI 生成」浮层标签 */
-#miaoda-html-comment,
-iframe[src*="comment.doubao.link"],
-[data-miaoda-overlay]{ display: none !important; }
 </style>
 </head>
 <body>
@@ -874,6 +879,10 @@ iframe[src*="comment.doubao.link"],
   function fmtTime(min){
     min = clamp(Math.round(min), 0, 1440);
     return pad(Math.floor(min / 60)) + ':' + pad(min % 60);
+  }
+  function pickTime(val, fallback){
+    var p = parseHM(val);
+    return p !== null ? p : fallback;
   }
   function parseHM(str){
     if (!str) return null;
@@ -1022,7 +1031,7 @@ iframe[src*="comment.doubao.link"],
     marks.forEach(function(m){
       if (!m || MARK_COLORS.indexOf(m.color) < 0) return;
       cleanMarks.push({
-        id: typeof m.id === 'string' ? m.id : uid(),
+        id: (typeof m.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(m.id)) ? m.id : uid(),
         color: m.color,
         label: typeof m.label === 'string' ? m.label.slice(0, 20) : ''
       });
@@ -1046,7 +1055,7 @@ iframe[src*="comment.doubao.link"],
   }
 
   function prune(){
-    var cutoff = keyOf(addDays(new Date(), -120));
+    var cutoff = keyOf(addDays(new Date(), -365));
     Object.keys(store.days).forEach(function(k){
       if (k < cutoff) delete store.days[k];
     });
@@ -1264,7 +1273,7 @@ iframe[src*="comment.doubao.link"],
         'width:calc((100% - 6px) * ' + wf + ' - 5px);';
       var cls = 'block c-' + b.color + (b.done ? ' is-done' : '') + (height < 42 ? ' is-short' : '') + (height < 34 ? ' tight' : '') +
         (b._joinTop ? ' is-joined-top' : '') + (b._joinBottom ? ' is-joined-bottom' : '');
-      html += '<div class="' + cls + '" data-id="' + esc(b.id) + '"' + (cols > 1 ? ' data-overlap="1"' : '') +
+      html += '<div class="' + cls + '" data-id="' + esc(b.id) + '"' + (cols > 1 ? ' data-overlap="1"' : '') + ' data-cols="' + cols + '"' +
         ' role="button" tabindex="0" aria-label="' + esc(b.title) + '，' + fmtTime(b.start) + ' 至 ' + fmtTime(b.end) + '"' +
         ' style="' + style + '">' +
         '<div class="block-main"><span class="block-title">' + esc(b.title) + '</span>' +
@@ -1281,6 +1290,27 @@ iframe[src*="comment.doubao.link"],
       }
     });
 
+    // 空闲时段提示（>= 45 分钟且避开固定时段）
+    if (day.blocks.length) {
+      var occ = day.blocks.map(function(b){ return [b.start, b.end]; }).concat(
+        (store.bands || []).map(function(bd){ return [bd.start, bd.end]; })
+      ).sort(function(a, b){ return a[0] - b[0]; });
+      var gCur = Math.max(range.start, 8 * 60);
+      var gEnd = Math.min(range.end, 22 * 60);
+      occ.forEach(function(seg){
+        if (seg[0] > gCur && seg[0] - gCur >= 45 && gCur < gEnd) {
+          var gapEnd = Math.min(seg[0], gEnd);
+          var gapDur = gapEnd - gCur;
+          if (gapDur >= 45) {
+            var gt = (gCur - range.start) / 60 * hourH;
+            var gh = gapDur / 60 * hourH;
+            html += '<div class="free-gap" style="top:' + gt + 'px;height:' + gh + 'px">空闲 ' + fmtDur(gapDur) + '</div>';
+          }
+        }
+        if (seg[1] > gCur) gCur = seg[1];
+      });
+    }
+
     if (!day.blocks.length) {
       var hintTop = (8.5 * 60 - range.start) / 60 * hourH;
       html += '<button class="tl-hint" id="tlHint" style="top:' + hintTop + 'px;height:' + (hourH * 1.5 - 8) + 'px">' +
@@ -1291,7 +1321,18 @@ iframe[src*="comment.doubao.link"],
 
     tl.innerHTML = html;
     tl.style.paddingBottom = '8px';
-    $('#rangeNote').textContent = pad(range.start / 60) + ':00 至 ' + pad(range.end / 60) + ':00';
+    var rnEl = $('#rangeNote');
+    if (rnEl) {
+      rnEl.innerHTML = pad(range.start / 60) + ':00 至 ' + pad(range.end / 60) + ':00' +
+        (day.blocks.some(function(b){ return !b.done; }) ? '<button type="button" class="replan-btn" id="replanBtn" title="未完成日程顺延30分钟并避开固定时段">顺延30分</button>' : '');
+      var rb = $('#replanBtn');
+      if (rb) rb.addEventListener('click', function(ev){
+        ev.stopPropagation();
+        var n = replanShift(day, 30, isToday ? nowMin : 0, store.bands || []);
+        if (n) { persist(); renderAll(); toast('已顺延 ' + n + ' 项（自动避开固定时段）'); }
+        else toast('没有需要顺延的日程');
+      });
+    }
 
     if (range.start < DAY_START_H * 60) {
       // 时间轴被早于 6 点的事项撑开时，保持滚动到头
@@ -1523,10 +1564,10 @@ iframe[src*="comment.doubao.link"],
         collect();
         var nextMode = btn.dataset.mode;
         if (nextMode === 'pool' && edit.mode === 'scheduled') {
-          edit.mins = clamp((edit.end || 0) - (edit.start || 0), 5, 600);
+          edit.mins = clamp((edit.end != null ? edit.end : 0) - (edit.start != null ? edit.start : 0), 5, 600);
         }
         if (nextMode === 'scheduled' && edit.mode === 'pool') {
-          edit.end = Math.min((edit.start || 9 * 60) + (edit.mins || 60), MAX_END);
+          edit.end = Math.min((edit.start != null ? edit.start : 9 * 60) + (edit.mins || 60), MAX_END);
         }
         edit.mode = nextMode;
         renderItemSheet();
@@ -1536,15 +1577,15 @@ iframe[src*="comment.doubao.link"],
     var startInput = $('#fStart'), endInput = $('#fEnd');
     if (startInput) {
       startInput.addEventListener('change', function(){
-        var s = parseHM(startInput.value) || edit.start;
-        var e = parseHM(endInput.value) || edit.end;
+        var s = pickTime(startInput.value, edit.start);
+        var e = pickTime(endInput.value, edit.end);
         if (e <= s) { e = Math.min(s + 30, MAX_END); endInput.value = fmtTime(e); }
         edit.start = s; edit.end = e;
         syncChips();
       });
       endInput.addEventListener('change', function(){
-        var s = parseHM(startInput.value) || edit.start;
-        var e = parseHM(endInput.value) || edit.end;
+        var s = pickTime(startInput.value, edit.start);
+        var e = pickTime(endInput.value, edit.end);
         if (e <= s) { e = Math.min(s + 15, MAX_END); endInput.value = fmtTime(e); }
         edit.start = s; edit.end = e;
         syncChips();
@@ -1553,7 +1594,7 @@ iframe[src*="comment.doubao.link"],
 
     $$('.chip[data-dur]', sheetBody).forEach(function(chip){
       chip.addEventListener('click', function(){
-        var s = parseHM($('#fStart').value) || edit.start;
+        var s = pickTime($('#fStart').value, edit.start);
         var e = Math.min(s + parseInt(chip.dataset.dur, 10), MAX_END);
         $('#fEnd').value = fmtTime(e);
         edit.start = s; edit.end = e;
@@ -1595,14 +1636,14 @@ iframe[src*="comment.doubao.link"],
     var n = $('#fNote'); if (n) edit.note = n.value;
     if (edit.mode === 'scheduled') {
       var s = $('#fStart'), e = $('#fEnd');
-      if (s) edit.start = parseHM(s.value) || edit.start;
-      if (e) edit.end = parseHM(e.value) || edit.end;
+      if (s) edit.start = pickTime(s.value, edit.start);
+      if (e) edit.end = pickTime(e.value, edit.end);
     }
   }
 
   function syncChips(){
-    var s = parseHM($('#fStart') ? $('#fStart').value : '') || edit.start;
-    var e = parseHM($('#fEnd') ? $('#fEnd').value : '') || edit.end;
+    var s = pickTime($('#fStart') ? $('#fStart').value : '', edit.start);
+    var e = pickTime($('#fEnd') ? $('#fEnd').value : '', edit.end);
     $$('.chip[data-dur]', sheetBody).forEach(function(c){
       c.setAttribute('aria-pressed', (e - s) === parseInt(c.dataset.dur, 10) ? 'true' : 'false');
     });
@@ -1762,8 +1803,8 @@ iframe[src*="comment.doubao.link"],
       labelEl.focus({ preventScroll: true });
       return;
     }
-    var s = parseHM($('#bStart').value) || bandEdit.start;
-    var e = parseHM($('#bEnd').value) || bandEdit.end;
+    var s = pickTime($('#bStart').value, bandEdit.start);
+    var e = pickTime($('#bEnd').value, bandEdit.end);
     if (e <= s) { $('#bTimeErr').hidden = false; return; }
     $('#bTimeErr').hidden = true;
     if (bandEdit.id) {
@@ -1814,8 +1855,8 @@ iframe[src*="comment.doubao.link"],
     var note = (edit.note || '').slice(0, 300);
 
     if (edit.mode === 'scheduled') {
-      var s = parseHM($('#fStart') ? $('#fStart').value : '') || edit.start || 540;
-      var e = parseHM($('#fEnd') ? $('#fEnd').value : '') || edit.end || (s + 60);
+      var s = pickTime($('#fStart') ? $('#fStart').value : '', edit.start != null ? edit.start : 540);
+      var e = pickTime($('#fEnd') ? $('#fEnd').value : '', edit.end != null ? edit.end : (s + 60));
       s = clamp(s, 0, MAX_END - 5);
       if (e <= s || e - s < 5) e = Math.min(s + 30, MAX_END);
       if (e > MAX_END) e = MAX_END;
@@ -1889,15 +1930,56 @@ iframe[src*="comment.doubao.link"],
 
   /* ===== 排程 ===== */
   function findSlot(day, mins, fromMin){
-    var sorted = day.blocks.slice().sort(function(a, b){ return a.start - b.start; });
-    var cursor = fromMin == null ? 8 * 60 : fromMin;
-    for (var i = 0; i < sorted.length; i++) {
-      var b = sorted[i];
-      if (b.start - cursor >= mins) return cursor;
-      if (b.end > cursor) cursor = b.end;
+    function search(busy){
+      var sorted = busy.slice().sort(function(a, b){ return a.start - b.start; });
+      var cursor = fromMin == null ? 8 * 60 : fromMin;
+      for (var i = 0; i < sorted.length; i++) {
+        var b = sorted[i];
+        if (b.end <= cursor) continue;
+        if (b.start - cursor >= mins) return cursor;
+        if (b.end > cursor) cursor = b.end;
+      }
+      if (DAY_END_H * 60 - cursor >= mins) return cursor;
+      return null;
     }
-    if (DAY_END_H * 60 - cursor >= mins) return cursor;
-    return null;
+    var bands = (store && Array.isArray(store.bands)) ? store.bands.filter(function(bd){ return bd && bd.end > bd.start; }) : [];
+    var withBands = search(day.blocks.concat(bands));
+    if (withBands !== null) return withBands;
+    return search(day.blocks);
+  }
+  function shiftOverBands(start, dur, bands){
+    var s = start;
+    var guard = 0;
+    while (guard++ < 16) {
+      var hit = null;
+      for (var i = 0; i < bands.length; i++) {
+        var bd = bands[i];
+        if (s < bd.end && s + dur > bd.start) { hit = bd; break; }
+      }
+      if (!hit) break;
+      s = hit.end;
+    }
+    return s;
+  }
+  function replanShift(day, deltaMin, fromMin, bands){
+    var delta = Number(deltaMin) || 30;
+    var cutoff = fromMin == null ? 0 : fromMin;
+    var bds = Array.isArray(bands) ? bands.filter(function(bd){ return bd && bd.end > bd.start; }) : [];
+    var moved = 0;
+    var nowTs = Date.now();
+    day.blocks.slice().sort(function(a, b){ return a.start - b.start; }).forEach(function(b){
+      if (b.done || b.end <= cutoff) return;
+      var dur = Math.max(10, b.end - b.start);
+      var ns = shiftOverBands(b.start + delta, dur, bds);
+      if (ns + dur <= MAX_END) {
+        b.start = ns;
+        b.end = ns + dur;
+        b.u = nowTs;
+        moved++;
+      }
+    });
+    if (moved) day.updatedAt = nowTs;
+    return moved;
   }
 
   function placeOne(id){
@@ -2056,7 +2138,7 @@ iframe[src*="comment.doubao.link"],
     var ppm = HOUR_PX / 60;
     var dy = e.clientY - dragState.y0;
     var dmin = Math.round(dy / ppm / 5) * 5;
-    if (!dmin) { updateDrag(e); return; }
+    /* 允许 dmin === 0 时继续重算以复位预览位置 */
     dragState.moved = true;
     var s, en;
     if (dragState.mode === 'move') {
@@ -2262,7 +2344,7 @@ iframe[src*="comment.doubao.link"],
       ? '<div class="mark-list">' + marks.map(function(m){
           return '<div class="mark-item"><span class="mark-dot ' + m.color + '"></span>' +
             '<span class="mark-item-label">' + esc(m.label || ('标记 ' + (m.color === 'red' ? '红点' : (m.color === 'white' ? '白点' : '蓝点')))) + '</span>' +
-            '<button class="mark-remove" type="button" data-id="' + m.id + '">移除</button></div>';
+            '<button class="mark-remove" type="button" data-id="' + esc(m.id) + '">移除</button></div>';
         }).join('') + '</div>' +
         '<button class="text-btn danger" id="markClear" type="button">清除全部标记</button>'
       : '';
@@ -2357,7 +2439,7 @@ iframe[src*="comment.doubao.link"],
         var aria = (d.getMonth() + 1) + '月' + d.getDate() + '日 ' + weekName(d) +
           (count ? '，' + count + ' 项' : '') +
           (marks.length ? '，' + marks.map(function(mk){ return mk.label || '标记'; }).join('、') : '');
-        row += '<button class="' + cls + '" type="button" data-key="' + k + '" aria-label="' + aria + '"' +
+        row += '<button class="' + cls + '" type="button" data-key="' + k + '" aria-label="' + esc(aria) + '"' +
           (k === viewKey ? ' aria-current="date"' : '') + '>' +
           '<span class="cal-num">' + d.getDate() + '</span>' + dots +
           '</button>';
@@ -2489,6 +2571,26 @@ iframe[src*="comment.doubao.link"],
     };
   }
 
+  function mergeDayObjects(cur, inc){
+    if (!cur) return inc;
+    function mergeList(a, b){
+      var map = {};
+      (a || []).forEach(function(it){ if (it && it.id) map[it.id] = it; });
+      (b || []).forEach(function(it){
+        if (!it || !it.id) return;
+        var prev = map[it.id];
+        if (!prev || (Number(it.u) || 0) > (Number(prev.u) || 0)) map[it.id] = it;
+      });
+      return Object.keys(map).map(function(id){ return map[id]; });
+    }
+    var newerMarks = (Number(inc.updatedAt) || 0) >= (Number(cur.updatedAt) || 0) ? (inc.marks || []) : (cur.marks || []);
+    return {
+      blocks: mergeList(cur.blocks, inc.blocks),
+      pool: mergeList(cur.pool, inc.pool),
+      marks: newerMarks.length ? newerMarks : ((cur.marks || []).length ? cur.marks : (inc.marks || [])),
+      updatedAt: Math.max(Number(cur.updatedAt) || 0, Number(inc.updatedAt) || 0)
+    };
+  }
   function mergeIntoLocal(incoming){
     var added = 0, updated = 0;
     Object.keys(incoming.days || {}).forEach(function(k){
@@ -2499,7 +2601,8 @@ iframe[src*="comment.doubao.link"],
       var has = function(d){ return d && ((d.blocks && d.blocks.length) || (d.pool && d.pool.length) || (d.marks && d.marks.length)); };
       if (!cur) { store.days[k] = inc; if (has(inc)) added++; return; }
       if (!has(cur) && has(inc)) { store.days[k] = inc; updated++; return; }
-      if ((inc.updatedAt || 0) > (cur.updatedAt || 0)) { store.days[k] = inc; updated++; }
+      store.days[k] = mergeDayObjects(cur, inc);
+      updated++;
     });
     if (Array.isArray(incoming.bands)) store.bands = normalizeBands(incoming.bands);
     if (incoming.prefs && typeof incoming.prefs === 'object') store.prefs = normalizePrefs(incoming.prefs);
@@ -2695,8 +2798,8 @@ iframe[src*="comment.doubao.link"],
     var inc = normalizeDay(raw);
     if (!inc) return false;
     var cur = store.days[key];
-    if (cur && (inc.updatedAt || 0) <= (cur.updatedAt || 0)) return false;
-    store.days[key] = inc;
+    if (cur && (inc.updatedAt || 0) === (cur.updatedAt || 0)) return false;
+    store.days[key] = cur ? mergeDayObjects(cur, inc) : inc;
     syncMute = true;
     try { persist(); } catch (e) {}
     syncMute = false;
@@ -2721,7 +2824,7 @@ iframe[src*="comment.doubao.link"],
     if (!d) return;
     var body;
     try { body = JSON.stringify({ k: 'day', d: key, v: d }); } catch (e) { return; }
-    if (body.length > 3900) return;
+    if (body.length > 3900) { toast('内容超过 4KB，实时频道未发送，请使用链接或 JSON 同步'); return; }
     fetch(syncChannelUrl(''), {
       method: 'POST',
       headers: { 'Content-Type': 'text/plain' },
@@ -2763,7 +2866,7 @@ iframe[src*="comment.doubao.link"],
     if (!sync.topic) return;
     var keys = Object.keys(store.days).filter(function(k){
       var d = store.days[k];
-      return d && (d.blocks.length || d.pool.length);
+      return d && (d.blocks.length || d.pool.length || (d.marks && d.marks.length));
     }).sort().slice(-30);
     keys.forEach(function(k, i){ setTimeout(function(){ publishDay(k); }, i * 160); });
     try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
@@ -2774,7 +2877,7 @@ iframe[src*="comment.doubao.link"],
     Object.keys(store.days).sort().forEach(function(k){
       if (k < from) return;
       var d = store.days[k];
-      if (d && (d.blocks.length || d.pool.length)) publishDay(k);
+      if (d && (d.blocks.length || d.pool.length || (d.marks && d.marks.length))) publishDay(k);
     });
     try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
   }
@@ -2805,7 +2908,7 @@ iframe[src*="comment.doubao.link"],
     sheetTitle.textContent = '同步与备份';
     var days = Object.keys(store.days).filter(function(k){
       var d = store.days[k];
-      return d && (d.blocks.length || d.pool.length);
+      return d && (d.blocks.length || d.pool.length || (d.marks && d.marks.length));
     }).length;
     var last = 0;
     Object.keys(store.days).forEach(function(k){ last = Math.max(last, store.days[k].updatedAt || 0); });
@@ -3003,6 +3106,7 @@ iframe[src*="comment.doubao.link"],
       if (typeof window.qrcode === 'function') return resolve();
       var s = document.createElement('script');
       s.src = 'https://fastly.jsdelivr.net/npm/qrcode-generator@1.4.4/qrcode.js';
+      s.crossOrigin = 'anonymous';
       s.onload = function(){ if (typeof window.qrcode === 'function') resolve(); else reject(new Error('qr')); };
       s.onerror = function(){ reject(new Error('qr')); };
       document.head.appendChild(s);
