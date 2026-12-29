@@ -8,10 +8,13 @@
 <meta name="theme-color" content="#0B0B0F" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
+<!-- iOS Safari ignores media on apple-mobile-web-app-status-bar-style; theme-color light/dark metas above handle dark-aware chrome -->
 <meta name="apple-mobile-web-app-title" content="任意计划">
 <title>任意计划</title>
 <meta name="description" content="记录每天要做的事，用可以拖动的时间轴排好一天的安排。数据保存在本机，开启自动同步后，iPhone 与 Windows 打开同一页就会实时同步。">
 <meta name="mobile-web-app-capable" content="yes">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="app-icon.ico" sizes="any">
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%23007AFF'/%3E%3Crect x='16' y='16' width='12' height='32' rx='5' fill='%23fff'/%3E%3Crect x='34' y='24' width='14' height='24' rx='5' fill='%23A8D1FF'/%3E%3C/svg%3E">
 <link rel="apple-touch-icon" href="app-icon.png">
 <style>
@@ -341,7 +344,7 @@ h1{
 .free-gap{
   position: absolute; left: 4px; right: 8px; z-index: 0; pointer-events: none;
   display: flex; align-items: center; justify-content: flex-end; padding-right: 8px;
-  font-size: 10.5px; font-weight: 500; color: var(--text-3, rgba(60,60,67,.45)); opacity: .75;
+  font-size: 10.5px; font-weight: 500; color: var(--label-3); opacity: .75;
 }
 .replan-btn{
   border: 0; background: color-mix(in oklab, var(--accent) 12%, transparent); color: var(--accent);
@@ -760,7 +763,6 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   .side{ grid-column: 2; grid-row: 2; }
   .page{ padding: 0 var(--sp-9); }
 }
-/* 隐藏平台在发布页注入的「豆包 AI 生成」浮层标签 */
 </style>
 </head>
 <body>
@@ -866,7 +868,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   'use strict';
 
   var STORE_KEY = 'tomorrow.plan.v1';
-  var MAX_END = 23 * 60 + 59;
+  var MAX_END = 24 * 60;
+  var TOMBSTONE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
   var DAY_START_H = 0;
   var DAY_END_H = 24;
   var MIN_BLOCK_PX = 24;
@@ -885,19 +888,31 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     });
   }
   function uid(){ return Math.random().toString(36).slice(2, 8) + Date.now().toString(36).slice(-4); }
+  function isValidId(id){ return typeof id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(id); }
   function fmtTime(min){
-    min = clamp(Math.round(min), 0, 1440);
+    min = clamp(Math.round(min), 0, MAX_END);
+    return pad(Math.floor(min / 60)) + ':' + pad(min % 60);
+  }
+  function fmtTimeInput(min){
+    min = clamp(Math.round(min), 0, MAX_END);
+    if (min >= 1440) return '00:00';
     return pad(Math.floor(min / 60)) + ':' + pad(min % 60);
   }
   function pickTime(val, fallback){
     var p = parseHM(val);
     return p !== null ? p : fallback;
   }
+  function parseEndHM(val, start, fallback){
+    var p = parseHM(val);
+    if (p === null) return fallback;
+    if (p === 0 && start > 0) return MAX_END;
+    return p;
+  }
   function parseHM(str){
     if (!str) return null;
     var m = /^(\d{1,2}):(\d{2})/.exec(str);
     if (!m) return null;
-    return clamp(parseInt(m[1], 10) * 60 + parseInt(m[2], 10), 0, 1440);
+    return clamp(parseInt(m[1], 10) * 60 + parseInt(m[2], 10), 0, MAX_END);
   }
   function fmtDur(min){
     min = Math.max(0, Math.round(min));
@@ -980,7 +995,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       var e = clamp(parseInt(b.end, 10) || 0, s + 5, MAX_END);
       if (e - s < 5) return;
       out.push({
-        id: typeof b.id === 'string' && b.id ? b.id : uid(),
+        id: isValidId(b.id) ? b.id : uid(),
         label: String(b.label || '时段').slice(0, 6),
         start: s, end: e,
         color: COLORS.indexOf(b.color) >= 0 ? b.color : 'gray'
@@ -999,12 +1014,32 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     });
     if (!out.length) out = DEFAULT_DUR_CHIPS.slice();
     out.sort(function(a, b){ return a - b; });
-    return { durChips: out.slice(0, 8) };
+    return { durChips: out.slice(0, 8), updatedAt: raw ? (Number(raw.updatedAt) || 0) : 0 };
   }
 
   var store = { v: 1, days: {}, bands: defaultBands(), prefs: normalizePrefs() };
   var todayAnchor = todayKey();   /* 打开时落在的那一天：今天 */
   var viewKey = todayAnchor;
+
+  function normalizeTombstones(raw, nowTs){
+    var out = {};
+    if (!raw || typeof raw !== 'object') return out;
+    var cutoff = (nowTs || Date.now()) - TOMBSTONE_TTL_MS;
+    Object.keys(raw).forEach(function(id){
+      if (!isValidId(id)) return;
+      var ts = Number(raw[id]) || 0;
+      if (ts > 0 && ts >= cutoff) out[id] = ts;
+    });
+    return out;
+  }
+  function recordTombstone(day, field, id, ts){
+    if (!day || !isValidId(id)) return;
+    if (!day[field] || typeof day[field] !== 'object') day[field] = {};
+    day[field][id] = ts || Date.now();
+  }
+  function clearTombstone(day, field, id){
+    if (day && day[field] && day[field][id] != null) delete day[field][id];
+  }
 
   function normalizeDay(raw){
     if (!raw || typeof raw !== 'object') return null;
@@ -1016,23 +1051,23 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       var s = clamp(parseInt(b.start, 10) || 0, 0, MAX_END - 5);
       var e = clamp(parseInt(b.end, 10) || 0, s + 5, MAX_END);
       cleanBlocks.push({
-        id: typeof b.id === 'string' ? b.id : uid(),
+        id: isValidId(b.id) ? b.id : uid(),
         title: String(b.title).slice(0, 80),
         start: s, end: e,
         color: COLORS.indexOf(b.color) >= 0 ? b.color : 'blue',
         note: typeof b.note === 'string' ? b.note.slice(0, 300) : '',
-        done: !!b.done, half: !!b.half, u: parseInt(b.u, 10) || 0
+        done: !!b.done, half: !!b.half, u: Number(b.u) || 0
       });
     });
     pool.forEach(function(p){
       if (!p || typeof p.title !== 'string') return;
       cleanPool.push({
-        id: typeof p.id === 'string' ? p.id : uid(),
+        id: isValidId(p.id) ? p.id : uid(),
         title: String(p.title).slice(0, 80),
         mins: clamp(parseInt(p.mins, 10) || 45, 5, 600),
         color: COLORS.indexOf(p.color) >= 0 ? p.color : 'blue',
         note: typeof p.note === 'string' ? p.note.slice(0, 300) : '',
-        done: !!p.done, u: parseInt(p.u, 10) || 0
+        done: !!p.done, u: Number(p.u) || 0
       });
     });
     var marks = Array.isArray(raw.marks) ? raw.marks : [];
@@ -1040,12 +1075,21 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     marks.forEach(function(m){
       if (!m || MARK_COLORS.indexOf(m.color) < 0) return;
       cleanMarks.push({
-        id: (typeof m.id === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(m.id)) ? m.id : uid(),
+        id: isValidId(m.id) ? m.id : uid(),
         color: m.color,
         label: typeof m.label === 'string' ? m.label.slice(0, 20) : ''
       });
     });
-    return { blocks: cleanBlocks, pool: cleanPool, marks: cleanMarks.slice(0, 3), updatedAt: parseInt(raw.updatedAt, 10) || 0 };
+    var nowTs = Date.now();
+    return {
+      blocks: cleanBlocks,
+      pool: cleanPool,
+      marks: cleanMarks.slice(0, 3),
+      marksAt: Number(raw.marksAt) || 0,
+      deletedBlocks: normalizeTombstones(raw.deletedBlocks, nowTs),
+      deletedPool: normalizeTombstones(raw.deletedPool, nowTs),
+      updatedAt: Number(raw.updatedAt) || 0
+    };
   }
 
   function loadStore(){
@@ -1065,26 +1109,47 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
 
   function prune(){
     var cutoff = keyOf(addDays(new Date(), -365));
+    var nowTs = Date.now();
     Object.keys(store.days).forEach(function(k){
-      if (k < cutoff) delete store.days[k];
+      if (k < cutoff) {
+        delete store.days[k];
+        return;
+      }
+      var d = store.days[k];
+      if (d) {
+        d.deletedBlocks = normalizeTombstones(d.deletedBlocks, nowTs);
+        d.deletedPool = normalizeTombstones(d.deletedPool, nowTs);
+      }
     });
   }
 
-  function persist(){
+  function persistLocal(){
     try { localStorage.setItem(STORE_KEY, JSON.stringify(store)); }
-    catch (e) { toast('浏览器没有允许本地存储，这次的修改可能不会保存'); }
-    if (typeof sync !== 'undefined' && sync.topic && !syncMute) scheduleSyncPush(viewKey);
+    catch (e) {
+      if (e && (e.name === 'QuotaExceededError' || e.name === 'NS_ERROR_DOM_QUOTA_REACHED' || e.code === 22)) {
+        toast('本地存储空间已满，请先导出备份并清理旧计划');
+      } else {
+        toast('浏览器没有允许本地存储，这次的修改可能不会保存');
+      }
+    }
+  }
+  function persist(dayKey){
+    persistLocal();
+    if (dayKey && typeof sync !== 'undefined' && sync.topic && !syncMute) scheduleSyncPush(dayKey);
   }
 
   function dayOf(key, create){
     var d = store.days[key];
-    if (!d && create) { d = { blocks: [], pool: [], marks: [], updatedAt: 0 }; store.days[key] = d; }
-    return d || { blocks: [], pool: [], marks: [], updatedAt: 0 };
+    if (!d && create) {
+      d = { blocks: [], pool: [], marks: [], marksAt: 0, deletedBlocks: {}, deletedPool: {}, updatedAt: 0 };
+      store.days[key] = d;
+    }
+    return d || { blocks: [], pool: [], marks: [], marksAt: 0, deletedBlocks: {}, deletedPool: {}, updatedAt: 0 };
   }
   function touch(key, d){
     d.updatedAt = Date.now();
     store.days[key] = d;
-    persist();
+    persist(key);
   }
   function findItem(id){
     var d = store.days[viewKey];
@@ -1163,7 +1228,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   }
 
   var HOUR_PX = 56;
-  function hourHeight(){
+  function measureHourHeight(){
     var probe = document.createElement('div');
     probe.style.height = 'var(--hour-h)';
     probe.style.position = 'absolute';
@@ -1232,8 +1297,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var tl = $('#timeline');
     var day = dayOf(viewKey);
     var range = rangeOf(day.blocks);
-    HOUR_PX = hourHeight();
-    var hourH = HOUR_PX;
+    var hourH = HOUR_PX || 56;
     var totalH = (range.end - range.start) / 60 * hourH;
     var topPad = 14;
     var nowMin = new Date().getHours() * 60 + new Date().getMinutes();
@@ -1346,8 +1410,9 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       var rb = $('#replanBtn');
       if (rb) rb.addEventListener('click', function(ev){
         ev.stopPropagation();
+        var key = viewKey;
         var n = replanShift(day, 30, isToday ? nowMin : 0, store.bands || []);
-        if (n) { persist(); renderAll(); toast('已顺延 ' + n + ' 项（自动避开固定时段）'); }
+        if (n) { persist(key); renderAll(); toast('已顺延 ' + n + ' 项（自动避开固定时段和已有日程）'); }
         else toast('没有需要顺延的日程');
       });
     }
@@ -1437,6 +1502,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   var pendingTopic = '';
 
   function openSheet(kind){
+    clearTimeout(closeTimer);
+    closeTimer = null;
     sheetKind = kind;
     sheet.classList.toggle('is-date', kind === 'date');
     sheetLayer.classList.toggle('is-date', kind === 'date');
@@ -1451,8 +1518,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     sheetLayer.classList.remove('is-open');
     clearTimeout(closeTimer);
     closeTimer = setTimeout(function(){
+      closeTimer = null;
       sheetLayer.hidden = true; sheetBody.innerHTML = ''; sheetKind = null; edit = null; bandEdit = null;
       if (remoteRenderPending) flushRemoteRender();
+      if (swUpdateWorker && !dragState && !pending) notifySwUpdate(swUpdateWorker);
     }, 320);
   }
 
@@ -1540,9 +1609,9 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
           '<button class="text-btn mini" type="button" id="editChips">自定义常用时长</button>' +
         '</div>' +
         '<div class="time-row">' +
-          '<label class="time-box"><span>开始</span><input class="tinput" id="fStart" type="time" step="300" value="' + fmtTime(edit.start) + '"></label>' +
+          '<label class="time-box"><span>开始</span><input class="tinput" id="fStart" type="time" step="60" value="' + fmtTimeInput(edit.start) + '"></label>' +
           '<span class="time-dash">–</span>' +
-          '<label class="time-box"><span>结束</span><input class="tinput" id="fEnd" type="time" step="300" value="' + fmtTime(Math.max(edit.end, edit.start + 5)) + '"></label>' +
+          '<label class="time-box"><span>结束</span><input class="tinput" id="fEnd" type="time" step="60" value="' + fmtTimeInput(Math.max(edit.end, edit.start + 5)) + '"></label>' +
         '</div>' +
         '<div class="chips" id="durChips">' +
           store.prefs.durChips.map(function(n){
@@ -1602,15 +1671,15 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (startInput) {
       startInput.addEventListener('change', function(){
         var s = pickTime(startInput.value, edit.start);
-        var e = pickTime(endInput.value, edit.end);
-        if (e <= s) { e = Math.min(s + 30, MAX_END); endInput.value = fmtTime(e); }
+        var e = parseEndHM(endInput.value, s, edit.end);
+        if (e <= s) { e = Math.min(s + 30, MAX_END); endInput.value = fmtTimeInput(e); }
         edit.start = s; edit.end = e;
         syncChips();
       });
       endInput.addEventListener('change', function(){
         var s = pickTime(startInput.value, edit.start);
-        var e = pickTime(endInput.value, edit.end);
-        if (e <= s) { e = Math.min(s + 15, MAX_END); endInput.value = fmtTime(e); }
+        var e = parseEndHM(endInput.value, s, edit.end);
+        if (e <= s) { e = Math.min(s + 15, MAX_END); endInput.value = fmtTimeInput(e); }
         edit.start = s; edit.end = e;
         syncChips();
       });
@@ -1620,7 +1689,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       chip.addEventListener('click', function(){
         var s = pickTime($('#fStart').value, edit.start);
         var e = Math.min(s + parseInt(chip.dataset.dur, 10), MAX_END);
-        $('#fEnd').value = fmtTime(e);
+        $('#fEnd').value = fmtTimeInput(e);
         edit.start = s; edit.end = e;
         syncChips();
       });
@@ -1661,13 +1730,13 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (edit.mode === 'scheduled') {
       var s = $('#fStart'), e = $('#fEnd');
       if (s) edit.start = pickTime(s.value, edit.start);
-      if (e) edit.end = pickTime(e.value, edit.end);
+      if (e) edit.end = parseEndHM(e.value, edit.start, edit.end);
     }
   }
 
   function syncChips(){
     var s = pickTime($('#fStart') ? $('#fStart').value : '', edit.start);
-    var e = pickTime($('#fEnd') ? $('#fEnd').value : '', edit.end);
+    var e = parseEndHM($('#fEnd') ? $('#fEnd').value : '', s, edit.end);
     $$('.chip[data-dur]', sheetBody).forEach(function(c){
       c.setAttribute('aria-pressed', (e - s) === parseInt(c.dataset.dur, 10) ? 'true' : 'false');
     });
@@ -1680,7 +1749,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     openSheet('chips');
   }
   function saveChips(next){
-    store.prefs = normalizePrefs({ durChips: next });
+    store.prefs = normalizePrefs({ durChips: next, updatedAt: Date.now() });
     persist();
     publishPrefs();
   }
@@ -1792,9 +1861,9 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       '</div>' +
       '<div class="field"><span class="field-label">时间</span>' +
         '<div class="time-row">' +
-          '<label class="time-box"><span>开始</span><input class="tinput" id="bStart" type="time" step="300" value="' + fmtTime(bandEdit.start) + '"></label>' +
+          '<label class="time-box"><span>开始</span><input class="tinput" id="bStart" type="time" step="60" value="' + fmtTimeInput(bandEdit.start) + '"></label>' +
           '<span class="time-dash">–</span>' +
-          '<label class="time-box"><span>结束</span><input class="tinput" id="bEnd" type="time" step="300" value="' + fmtTime(bandEdit.end) + '"></label>' +
+          '<label class="time-box"><span>结束</span><input class="tinput" id="bEnd" type="time" step="60" value="' + fmtTimeInput(bandEdit.end) + '"></label>' +
         '</div>' +
         '<span class="field-error" id="bTimeErr" hidden>结束要晚于开始</span>' +
       '</div>' +
@@ -1828,7 +1897,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       return;
     }
     var s = pickTime($('#bStart').value, bandEdit.start);
-    var e = pickTime($('#bEnd').value, bandEdit.end);
+    var e = parseEndHM($('#bEnd').value, s, bandEdit.end);
     if (e <= s) { $('#bTimeErr').hidden = false; return; }
     $('#bTimeErr').hidden = true;
     if (bandEdit.id) {
@@ -1840,6 +1909,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       store.bands.push({ id: uid(), label: label.slice(0, 6), start: s, end: e, color: bandEdit.color });
     }
     store.bands = normalizeBands(store.bands);
+    store.prefs = normalizePrefs(store.prefs);
+    store.prefs.updatedAt = Date.now();
     persist();
     publishPrefs();
     renderAll();
@@ -1851,6 +1922,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     (store.bands || []).forEach(function(b, i){ if (b.id === id) { idx = i; removed = b; } });
     if (!removed) return;
     store.bands.splice(idx, 1);
+    store.prefs = normalizePrefs(store.prefs);
+    store.prefs.updatedAt = Date.now();
     persist();
     publishPrefs();
     renderAll();
@@ -1858,6 +1931,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     toast('已删除「' + removed.label + '」', function(){
       store.bands.splice(idx, 0, removed);
       store.bands = normalizeBands(store.bands);
+      store.prefs = normalizePrefs(store.prefs);
+      store.prefs.updatedAt = Date.now();
       persist();
       publishPrefs();
       renderAll();
@@ -1877,38 +1952,49 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var key = viewKey;
     var day = dayOf(key, true);
     var note = (edit.note || '').slice(0, 300);
+    var nowTs = Date.now();
 
     if (edit.mode === 'scheduled') {
       var s = pickTime($('#fStart') ? $('#fStart').value : '', edit.start != null ? edit.start : 540);
-      var e = pickTime($('#fEnd') ? $('#fEnd').value : '', edit.end != null ? edit.end : (s + 60));
+      var e = parseEndHM($('#fEnd') ? $('#fEnd').value : '', s, edit.end != null ? edit.end : (s + 60));
       s = clamp(s, 0, MAX_END - 5);
       if (e <= s || e - s < 5) e = Math.min(s + 30, MAX_END);
       if (e > MAX_END) e = MAX_END;
       if (e - s < 5) s = Math.max(0, e - 5);
 
-      day.pool = day.pool.filter(function(x){ return x.id !== edit.id; });
+      var hadPool = edit.id && day.pool.some(function(x){ return x.id === edit.id; });
+      if (hadPool) {
+        day.pool = day.pool.filter(function(x){ return x.id !== edit.id; });
+        recordTombstone(day, 'deletedPool', edit.id, nowTs);
+      }
       var block = null;
       day.blocks.forEach(function(x){ if (x.id === edit.id) block = x; });
       if (!block) {
-        block = { id: edit.id || uid(), title: title, start: s, end: e, color: edit.color, note: note, done: !!edit.done, u: Date.now() };
+        block = { id: edit.id || uid(), title: title, start: s, end: e, color: edit.color, note: note, done: !!edit.done, u: nowTs };
         day.blocks.push(block);
       } else {
-        block.title = title; block.start = s; block.end = e; block.color = edit.color; block.note = note; block.done = !!edit.done; block.u = Date.now();
+        block.title = title; block.start = s; block.end = e; block.color = edit.color; block.note = note; block.done = !!edit.done; block.u = nowTs;
       }
+      clearTombstone(day, 'deletedBlocks', block.id);
     } else {
       var mins = clamp(parseInt(edit.mins, 10) || 45, 5, 600);
-      day.blocks = day.blocks.filter(function(x){ return x.id !== edit.id; });
+      var hadBlock = edit.id && day.blocks.some(function(x){ return x.id === edit.id; });
+      if (hadBlock) {
+        day.blocks = day.blocks.filter(function(x){ return x.id !== edit.id; });
+        recordTombstone(day, 'deletedBlocks', edit.id, nowTs);
+      }
       var item = null;
       day.pool.forEach(function(x){ if (x.id === edit.id) item = x; });
       if (!item) {
-        item = { id: edit.id || uid(), title: title, mins: mins, color: edit.color, note: note, done: !!edit.done, u: Date.now() };
+        item = { id: edit.id || uid(), title: title, mins: mins, color: edit.color, note: note, done: !!edit.done, u: nowTs };
         day.pool.push(item);
       } else {
-        item.title = title; item.mins = mins; item.color = edit.color; item.note = note; item.done = !!edit.done; item.u = Date.now();
+        item.title = title; item.mins = mins; item.color = edit.color; item.note = note; item.done = !!edit.done; item.u = nowTs;
       }
+      clearTombstone(day, 'deletedPool', item.id);
     }
-    day.updatedAt = Date.now();
-    persist();
+    day.updatedAt = nowTs;
+    persist(key);
     closeSheet();
     renderAll();
   }
@@ -1926,29 +2012,40 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       if (pi >= 0) { removed = day.pool.splice(pi, 1)[0]; kind = 'pool'; }
     }
     if (!removed) return;
-    day.updatedAt = Date.now();
-    persist();
+    var nowTs = Date.now();
+    recordTombstone(day, kind === 'block' ? 'deletedBlocks' : 'deletedPool', removed.id, nowTs);
+    day.updatedAt = nowTs;
+    persist(key);
     closeSheet();
     renderAll();
     toast('已删除「' + removed.title + '」', function(){
       var d = dayOf(key, true);
-      if (kind === 'block') d.blocks.push(removed); else d.pool.push(removed);
-      d.updatedAt = Date.now();
-      persist();
+      var undoTs = Date.now();
+      removed.u = undoTs;
+      if (kind === 'block') {
+        clearTombstone(d, 'deletedBlocks', removed.id);
+        d.blocks.push(removed);
+      } else {
+        clearTombstone(d, 'deletedPool', removed.id);
+        d.pool.push(removed);
+      }
+      d.updatedAt = undoTs;
+      persist(key);
       renderAll();
     });
   }
 
   function toggleDone(id){
-    var day = dayOf(viewKey, true);
+    var key = viewKey;
+    var day = dayOf(key, true);
     var item = null;
     day.blocks.forEach(function(x){ if (x.id === id) item = x; });
     if (!item) day.pool.forEach(function(x){ if (x.id === id) item = x; });
     if (!item) return;
     item.done = !item.done;
     item.u = Date.now();
-    day.updatedAt = Date.now();
-    persist();
+    day.updatedAt = item.u;
+    persist(key);
     renderAll();
   }
 
@@ -1971,14 +2068,16 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (withBands !== null) return withBands;
     return search(day.blocks);
   }
-  function shiftOverBands(start, dur, bands){
+  function shiftOverObstacles(start, dur, obstacles){
     var s = start;
     var guard = 0;
-    while (guard++ < 16) {
+    var sorted = (obstacles || []).filter(function(ob){ return ob && ob.end > ob.start; })
+      .sort(function(a, b){ return a.start - b.start; });
+    while (guard++ < 64) {
       var hit = null;
-      for (var i = 0; i < bands.length; i++) {
-        var bd = bands[i];
-        if (s < bd.end && s + dur > bd.start) { hit = bd; break; }
+      for (var i = 0; i < sorted.length; i++) {
+        var ob = sorted[i];
+        if (s < ob.end && s + dur > ob.start) { hit = ob; break; }
       }
       if (!hit) break;
       s = hit.end;
@@ -1989,18 +2088,30 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var delta = Number(deltaMin) || 30;
     var cutoff = fromMin == null ? 0 : fromMin;
     var bds = Array.isArray(bands) ? bands.filter(function(bd){ return bd && bd.end > bd.start; }) : [];
+    var obstacles = bds.map(function(bd){ return { start: bd.start, end: bd.end }; });
+    var movable = [];
+    (day.blocks || []).forEach(function(b){
+      if (!b) return;
+      if (b.done || b.end <= cutoff) {
+        obstacles.push({ start: b.start, end: b.end });
+      } else {
+        movable.push(b);
+      }
+    });
+    movable.sort(function(a, b){ return a.start - b.start || a.end - b.end; });
     var moved = 0;
     var nowTs = Date.now();
-    day.blocks.slice().sort(function(a, b){ return a.start - b.start; }).forEach(function(b){
-      if (b.done || b.end <= cutoff) return;
+    movable.forEach(function(b){
       var dur = Math.max(10, b.end - b.start);
-      var ns = shiftOverBands(b.start + delta, dur, bds);
-      if (ns + dur <= MAX_END) {
+      var target = Math.max(0, b.start + delta);
+      var ns = shiftOverObstacles(target, dur, obstacles);
+      if (ns + dur <= MAX_END && (ns !== b.start || ns + dur !== b.end)) {
         b.start = ns;
         b.end = ns + dur;
         b.u = nowTs;
         moved++;
       }
+      obstacles.push({ start: b.start, end: b.end });
     });
     if (moved) day.updatedAt = nowTs;
     return moved;
@@ -2016,30 +2127,37 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var slot = findSlot(day, item.mins);
     if (slot == null) { toast('今天排不下了，先缩短时长或换一天'); return false; }
     var end = Math.min(slot + item.mins, MAX_END);
+    var nowTs = Date.now();
     day.pool.splice(idx, 1);
-    day.blocks.push({ id: item.id, title: item.title, start: slot, end: end, color: item.color, note: item.note, done: false, u: Date.now() });
-    day.updatedAt = Date.now();
-    persist();
+    recordTombstone(day, 'deletedPool', item.id, nowTs);
+    clearTombstone(day, 'deletedBlocks', item.id);
+    day.blocks.push({ id: item.id, title: item.title, start: slot, end: end, color: item.color, note: item.note, done: !!item.done, u: nowTs });
+    day.updatedAt = nowTs;
+    persist(key);
     renderAll();
     toast('已排入「' + item.title + '」 ' + fmtTime(slot) + ' 至 ' + fmtTime(end));
     return true;
   }
 
   function autoFillAll(){
-    var day = dayOf(viewKey, true);
+    var key = viewKey;
+    var day = dayOf(key, true);
     var pending = day.pool.filter(function(p){ return !p.done; });
     var placed = 0;
+    var nowTs = Date.now();
     pending.forEach(function(p){
       var slot = findSlot(day, p.mins);
       if (slot == null) return;
       var end = Math.min(slot + p.mins, MAX_END);
       day.pool = day.pool.filter(function(x){ return x.id !== p.id; });
-      day.blocks.push({ id: p.id, title: p.title, start: slot, end: end, color: p.color, note: p.note, done: false, u: Date.now() });
+      recordTombstone(day, 'deletedPool', p.id, nowTs);
+      clearTombstone(day, 'deletedBlocks', p.id);
+      day.blocks.push({ id: p.id, title: p.title, start: slot, end: end, color: p.color, note: p.note, done: !!p.done, u: nowTs });
       placed++;
     });
     if (!placed) { toast('没有能塞下的空档，先调整已有安排'); return; }
-    day.updatedAt = Date.now();
-    persist();
+    day.updatedAt = nowTs;
+    persist(key);
     renderAll();
     toast('已排入 ' + placed + ' 项');
   }
@@ -2049,11 +2167,12 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   var dragState = null;
   var suppressUntil = 0;
 
-  function hourH(){ return hourHeight(); }
-
   function activate(state){
     dragState = state;
     state.el.classList.add('is-dragging');
+    if (state.pid !== undefined && state.el && typeof state.el.setPointerCapture === 'function') {
+      try { state.el.setPointerCapture(state.pid); } catch (err) {}
+    }
     if (navigator.vibrate) { try { navigator.vibrate(8); } catch (e) {} }
     document.addEventListener('touchmove', preventScroll, { passive: false });
   }
@@ -2108,16 +2227,13 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       state.host = { left: hostRect.left, width: hostRect.width };
       state.liveHalf = null;
       activate(state);
-      try { blockEl.setPointerCapture(e.pointerId); } catch (err) {}
       return;
     }
     if (isResize) {
       activate(state);
-      try { blockEl.setPointerCapture(e.pointerId); } catch (err) {}
       return;
     }
     pending = state;
-    try { blockEl.setPointerCapture(e.pointerId); } catch (err) {}
     if (e.pointerType !== 'mouse') {
       var self = state;
       self.timer = setTimeout(function(){
@@ -2143,6 +2259,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       }
     }
     if (!dragState) return;
+    if (e.pointerId !== undefined && dragState.pid !== undefined && e.pointerId !== dragState.pid) return;
     if (dragState.mode === 'width') {
       var host = dragState.host;
       if (host && host.width > 0) {
@@ -2167,7 +2284,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var s, en;
     if (dragState.mode === 'move') {
       var dur = dragState.end0 - dragState.start0;
-      s = clamp(dragState.start0 + dmin, 0, 1439 - dur);
+      s = clamp(dragState.start0 + dmin, 0, MAX_END - dur);
       en = s + dur;
     } else {
       s = dragState.start0;
@@ -2182,10 +2299,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       var dur0 = dragState.end0 - dragState.start0;
       var candS = nearestSnap(s, pts, tol);
       var candE = nearestSnap(en, pts, tol);
-      if (candS != null && candS <= 1439 - dur0 && (candE == null || Math.abs(candS - s) <= Math.abs(candE - en))) {
+      if (candS != null && candS <= MAX_END - dur0 && (candE == null || Math.abs(candS - s) <= Math.abs(candE - en))) {
         s = candS; en = candS + dur0; snapped = candS;
       } else if (candE != null) {
-        s = clamp(candE - dur0, 0, 1439 - dur0); en = s + dur0; snapped = candE;
+        s = clamp(candE - dur0, 0, MAX_END - dur0); en = s + dur0; snapped = candE;
       }
     } else {
       var cand = nearestSnap(en, pts, tol);
@@ -2217,10 +2334,21 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (dragState.moved) suppressUntil = Date.now() + 220;
   }
 
-  function onUp(){
+  function onUp(e){
+    if (pending && !dragState) {
+      if (e && e.pointerId !== undefined && pending.pid !== undefined && e.pointerId !== pending.pid) return;
+      clearTimeout(pending.timer);
+      pending = null;
+      document.removeEventListener('touchmove', preventScroll);
+      return;
+    }
+    if (!dragState) {
+      document.removeEventListener('touchmove', preventScroll);
+      return;
+    }
+    if (e && e.pointerId !== undefined && dragState.pid !== undefined && e.pointerId !== dragState.pid) return;
     document.removeEventListener('touchmove', preventScroll);
     if (pending) { clearTimeout(pending.timer); pending = null; }
-    if (!dragState) return;
     var st = dragState;
     st.el.classList.remove('is-dragging');
     st.el.classList.remove('is-snapped');
@@ -2231,24 +2359,26 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
         var it = st.item;
         var wantHalf = st.liveHalf === 0.5;
         if (!!it.half !== wantHalf) {
+          var key0 = viewKey;
           if (wantHalf) it.half = true; else delete it.half;
           it.u = Date.now();
-          var d0 = dayOf(viewKey, true);
-          d0.updatedAt = Date.now();
-          persist();
+          var d0 = dayOf(key0, true);
+          d0.updatedAt = it.u;
+          persist(key0);
           renderAll();
         }
       }
       return;
     }
     if (st.moved && st.liveStart != null) {
+      var key = viewKey;
       var item = st.item;
       item.start = st.liveStart;
       item.end = st.liveEnd;
       item.u = Date.now();
-      var day = dayOf(viewKey, true);
-      day.updatedAt = Date.now();
-      persist();
+      var day = dayOf(key, true);
+      day.updatedAt = item.u;
+      persist(key);
       renderAll();
     }
   }
@@ -2365,6 +2495,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   $('#bandBtn') && $('#bandBtn').addEventListener('click', openBandsSheet);
   document.addEventListener('keydown', function(e){
     if (e.key === 'Escape' && sheetKind) closeSheet();
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === 'ArrowLeft' && !sheetKind && !e.target.closest('input,textarea')) shiftDay(-1);
     if (e.key === 'ArrowRight' && !sheetKind && !e.target.closest('input,textarea')) shiftDay(1);
   });
@@ -2415,14 +2546,17 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       });
     });
     function addMark(){
-      var d = dayOf(viewKey, true);
+      var key = viewKey;
+      var d = dayOf(key, true);
       d.marks = d.marks || [];
       if (d.marks.length >= 3) { toast('一天最多 3 个标记'); return; }
       var input = $('#markLabel');
       var label = input ? input.value.trim().slice(0, 20) : '';
+      var nowTs = Date.now();
       d.marks.push({ id: uid(), color: markColor, label: label });
-      d.updatedAt = Date.now();
-      persist();
+      d.marksAt = nowTs;
+      d.updatedAt = nowTs;
+      persist(key);
       renderMarkSheet();
       renderHeader();
     }
@@ -2432,18 +2566,24 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     });
     $$('.mark-remove', sheetBody).forEach(function(btn){
       btn.addEventListener('click', function(){
-        var d = dayOf(viewKey);
+        var key = viewKey;
+        var d = dayOf(key, true);
+        var nowTs = Date.now();
         d.marks = (d.marks || []).filter(function(m){ return m.id !== btn.dataset.id; });
-        d.updatedAt = Date.now();
-        persist(); renderMarkSheet(); renderHeader();
+        d.marksAt = nowTs;
+        d.updatedAt = nowTs;
+        persist(key); renderMarkSheet(); renderHeader();
       });
     });
     var clear = $('#markClear');
     if (clear) clear.addEventListener('click', function(){
-      var d = dayOf(viewKey);
+      var key = viewKey;
+      var d = dayOf(key, true);
+      var nowTs = Date.now();
       d.marks = [];
-      d.updatedAt = Date.now();
-      persist(); renderMarkSheet(); renderHeader();
+      d.marksAt = nowTs;
+      d.updatedAt = nowTs;
+      persist(key); renderMarkSheet(); renderHeader();
     });
   }
 
@@ -2617,42 +2757,135 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     };
   }
 
-  function mergeDayObjects(cur, inc){
+  function mergeDayObjects(cur, inc, nowTs){
     if (!cur) return inc;
-    function mergeList(a, b){
+    if (!inc) return cur;
+    var now = nowTs || Date.now();
+    var cutoff = now - TOMBSTONE_TTL_MS;
+    function mergeTombstones(a, b){
+      var out = {};
+      [a, b].forEach(function(src){
+        if (!src || typeof src !== 'object') return;
+        Object.keys(src).forEach(function(id){
+          if (!isValidId(id)) return;
+          var ts = Number(src[id]) || 0;
+          if (ts > 0 && ts >= cutoff && ts > (out[id] || 0)) out[id] = ts;
+        });
+      });
+      return out;
+    }
+    var deletedBlocks = mergeTombstones(cur.deletedBlocks, inc.deletedBlocks);
+    var deletedPool = mergeTombstones(cur.deletedPool, inc.deletedPool);
+    function mergeList(a, b, delMap){
       var map = {};
-      (a || []).forEach(function(it){ if (it && it.id) map[it.id] = it; });
-      (b || []).forEach(function(it){
+      (a || []).concat(b || []).forEach(function(it){
         if (!it || !it.id) return;
         var prev = map[it.id];
         if (!prev || (Number(it.u) || 0) > (Number(prev.u) || 0)) map[it.id] = it;
       });
-      return Object.keys(map).map(function(id){ return map[id]; });
+      var out = [];
+      Object.keys(map).forEach(function(id){
+        var it = map[id];
+        var itemTs = Number(it.u) || 0;
+        var delTs = delMap[id] || 0;
+        if (delTs && delTs >= itemTs) return;
+        if (delTs && itemTs > delTs) delete delMap[id];
+        out.push(it);
+      });
+      return out;
     }
-    var newerMarks = (Number(inc.updatedAt) || 0) >= (Number(cur.updatedAt) || 0) ? (inc.marks || []) : (cur.marks || []);
+    var blocks = mergeList(cur.blocks, inc.blocks, deletedBlocks);
+    var pool = mergeList(cur.pool, inc.pool, deletedPool);
+    // Guarantee an item never exists in both blocks and pool simultaneously
+    var poolById = {};
+    pool.forEach(function(p){ poolById[p.id] = p; });
+    blocks = blocks.filter(function(b){
+      var p = poolById[b.id];
+      if (!p) return true;
+      var bu = Number(b.u) || 0;
+      var pu = Number(p.u) || 0;
+      if (bu >= pu) {
+        delete poolById[b.id];
+        if (!deletedPool[b.id] || bu > deletedPool[b.id]) deletedPool[b.id] = bu || now;
+        return true;
+      }
+      if (!deletedBlocks[b.id] || pu > deletedBlocks[b.id]) deletedBlocks[b.id] = pu || now;
+      return false;
+    });
+    pool = pool.filter(function(p){ return !!poolById[p.id]; });
+
+    var curMarksAt = Number(cur.marksAt) || 0;
+    var incMarksAt = Number(inc.marksAt) || 0;
+    var marks, marksAt;
+    if (curMarksAt || incMarksAt) {
+      if (incMarksAt > curMarksAt) {
+        marks = Array.isArray(inc.marks) ? inc.marks : [];
+        marksAt = incMarksAt;
+      } else if (curMarksAt > incMarksAt) {
+        marks = Array.isArray(cur.marks) ? cur.marks : [];
+        marksAt = curMarksAt;
+      } else {
+        marks = ((Number(inc.updatedAt) || 0) >= (Number(cur.updatedAt) || 0) ? inc.marks : cur.marks) || [];
+        marksAt = curMarksAt;
+      }
+    } else {
+      var newerMarks = (Number(inc.updatedAt) || 0) >= (Number(cur.updatedAt) || 0) ? (inc.marks || []) : (cur.marks || []);
+      marks = newerMarks.length ? newerMarks : ((cur.marks || []).length ? cur.marks : (inc.marks || []));
+      marksAt = 0;
+    }
     return {
-      blocks: mergeList(cur.blocks, inc.blocks),
-      pool: mergeList(cur.pool, inc.pool),
-      marks: newerMarks.length ? newerMarks : ((cur.marks || []).length ? cur.marks : (inc.marks || [])),
+      blocks: blocks,
+      pool: pool,
+      marks: marks,
+      marksAt: marksAt,
+      deletedBlocks: deletedBlocks,
+      deletedPool: deletedPool,
       updatedAt: Math.max(Number(cur.updatedAt) || 0, Number(inc.updatedAt) || 0)
     };
   }
   function mergeIntoLocal(incoming){
     var added = 0, updated = 0;
-    Object.keys(incoming.days || {}).forEach(function(k){
+    var dirtyDays = [];
+    var prefsChanged = false;
+    Object.keys((incoming && incoming.days) || {}).forEach(function(k){
       if (!/^\d{4}-\d{2}-\d{2}$/.test(k)) return;
       var inc = normalizeDay(incoming.days[k]);
       if (!inc) return;
       var cur = store.days[k];
       var has = function(d){ return d && ((d.blocks && d.blocks.length) || (d.pool && d.pool.length) || (d.marks && d.marks.length)); };
-      if (!cur) { store.days[k] = inc; if (has(inc)) added++; return; }
-      if (!has(cur) && has(inc)) { store.days[k] = inc; updated++; return; }
-      store.days[k] = mergeDayObjects(cur, inc);
-      updated++;
+      if (!cur) {
+        store.days[k] = inc;
+        if (has(inc)) added++;
+        dirtyDays.push(k);
+        return;
+      }
+      var merged = mergeDayObjects(cur, inc);
+      if (JSON.stringify(merged) !== JSON.stringify(cur)) {
+        store.days[k] = merged;
+        updated++;
+        dirtyDays.push(k);
+      }
     });
-    if (Array.isArray(incoming.bands)) store.bands = normalizeBands(incoming.bands);
-    if (incoming.prefs && typeof incoming.prefs === 'object') store.prefs = normalizePrefs(incoming.prefs);
-    if (added || updated) { syncMute = true; persist(); syncMute = false; }
+    if (incoming && (Array.isArray(incoming.bands) || (incoming.prefs && typeof incoming.prefs === 'object'))) {
+      var incPrefsAt = Number(incoming.prefs && incoming.prefs.updatedAt) || Number(incoming.prefsAt) || 0;
+      var curPrefsAt = Number(store.prefs && store.prefs.updatedAt) || 0;
+      if (incPrefsAt > curPrefsAt) {
+        if (Array.isArray(incoming.bands)) store.bands = normalizeBands(incoming.bands);
+        if (incoming.prefs && typeof incoming.prefs === 'object') store.prefs = normalizePrefs(incoming.prefs);
+        else store.prefs = normalizePrefs(store.prefs);
+        store.prefs.updatedAt = incPrefsAt;
+        if (typeof sync !== 'undefined') sync.prefsAt = incPrefsAt;
+        prefsChanged = true;
+      }
+    }
+    prune();
+    if (added || updated || dirtyDays.length || prefsChanged) {
+      persistLocal();
+      if (typeof sync !== 'undefined' && sync.topic && !syncMute) {
+        dirtyDays.forEach(function(k){ scheduleSyncPush(k); });
+        if (prefsChanged) publishPrefs();
+      }
+    }
     return { added: added, updated: updated };
   }
 
@@ -2712,6 +2945,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   /* ===== 自动同步：Supabase 云端（plan_docs + x-space-code） ===== */
   var SYNC_TOPIC_KEY = 'tomorrow.sync.space.v1';
   var SYNC_LAST_PUSH = 'tomorrow.cloud.lastpush.v1';
+  var SYNC_LAST_PULL = 'tomorrow.cloud.lastpull.v1';
   var SYNC_TABLE = 'plan_docs';
   var CLOUD_PRESET = {
     url: 'https://aqvcjdhyowpycmmlxfqd.supabase.co',
@@ -2719,13 +2953,34 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   };
   /* 旧版公共/ntfy 频道前缀，升级后自动忽略 */
   var OLD_PUBLIC_SPACE = 'plan7k2m9x4p8r3td';
-  var sync = { topic: '', client: null, ch: null, status: 'off', timer: null, queue: {}, retry: null, loader: null, lastAt: 0, prefsAt: 0, pulling: false };
+  var sync = { topic: '', client: null, ch: null, status: 'off', timer: null, queue: {}, retry: null, loader: null, lastAt: 0, lastPullAt: 0, prefsAt: 0, prefsDirty: false, pulling: false, pendingPull: false };
   var syncMute = false;
   var remoteRenderPending = false;
   try { sync.topic = localStorage.getItem(SYNC_TOPIC_KEY) || ''; } catch (e) {}
   if (sync.topic === OLD_PUBLIC_SPACE || /^plan-/.test(sync.topic) || !/^[A-Za-z0-9_-]{6,64}$/.test(sync.topic)) {
     sync.topic = '';
   }
+  function getLastPullAt(){
+    if (!sync.topic) return 0;
+    try {
+      var raw = localStorage.getItem(SYNC_LAST_PULL);
+      if (!raw) return 0;
+      var obj = JSON.parse(raw);
+      if (obj && obj.space === sync.topic) return Number(obj.at) || 0;
+    } catch (e) {}
+    return 0;
+  }
+  function setLastPullAt(at){
+    sync.lastPullAt = Number(at) || 0;
+    try {
+      if (sync.topic && sync.lastPullAt > 0) {
+        localStorage.setItem(SYNC_LAST_PULL, JSON.stringify({ space: sync.topic, at: sync.lastPullAt }));
+      } else {
+        localStorage.removeItem(SYNC_LAST_PULL);
+      }
+    } catch (e) {}
+  }
+  sync.lastPullAt = getLastPullAt();
 
   function cloudReady(){ return !!(CLOUD_PRESET.url && CLOUD_PRESET.key && sync.topic); }
   function cloudHeaders(extra){
@@ -2807,7 +3062,16 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
           .on('broadcast', { event: 'sync' }, function(){
             pullAll();
           })
-          .subscribe();
+          .subscribe(function(status){
+            if (sync.ch !== ch) return;
+            if (status === 'SUBSCRIBED') {
+              setSyncStatus('live');
+            } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT' || status === 'CLOSED') {
+              sync.ch = null;
+              try { if (sync.client) sync.client.removeChannel(ch); } catch (e) {}
+              scheduleSyncRetry();
+            }
+          });
         sync.ch = ch;
       } catch (e) {}
     }).catch(function(){});
@@ -2819,13 +3083,18 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       }
     } catch (e) {}
   }
-  function fetchRecent(){
-    return pullAll();
-  }
-  function pullAll(notify){
-    if (!cloudReady() || sync.pulling) return Promise.resolve(0);
+  function pullAll(notify, forceFull){
+    if (!cloudReady()) return Promise.resolve(0);
+    if (sync.pulling) {
+      sync.pendingPull = true;
+      return Promise.resolve(0);
+    }
     sync.pulling = true;
-    var url = restUrl(SYNC_TABLE + '?select=id,payload,updated_at&space=eq.' + encodeURIComponent(sync.topic) + '&limit=1000');
+    var qs = 'select=id,payload,updated_at&space=eq.' + encodeURIComponent(sync.topic) + '&limit=1000';
+    if (!forceFull && sync.lastPullAt > 0) {
+      qs += '&updated_at=gt.' + sync.lastPullAt;
+    }
+    var url = restUrl(SYNC_TABLE + '?' + qs);
     return fetch(url, {
       method: 'GET',
       headers: cloudHeaders(),
@@ -2836,18 +3105,27 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     }).then(function(rows){
       sync.pulling = false;
       var changed = 0;
+      var maxAt = forceFull ? 0 : (sync.lastPullAt || 0);
       if (Array.isArray(rows)) {
         rows.forEach(function(row){
+          var rAt = Number(row && row.updated_at) || 0;
+          if (rAt > maxAt) maxAt = rAt;
           if (applyRow(row)) changed++;
         });
       }
+      if (maxAt > 0) setLastPullAt(maxAt);
       sync.lastAt = Date.now();
       setSyncStatus('live');
-      if (Object.keys(sync.queue).length) setTimeout(flushSyncPush, 300);
+      if (Object.keys(sync.queue).length || sync.prefsDirty) setTimeout(flushSyncPush, 300);
       if (notify) toast(changed ? ('已从云端拉取并更新 ' + changed + ' 项') : '云端已是最新');
+      if (sync.pendingPull) {
+        sync.pendingPull = false;
+        setTimeout(function(){ pullAll(false, false); }, 50);
+      }
       return changed;
     }).catch(function(){
       sync.pulling = false;
+      sync.pendingPull = false;
       setSyncStatus('error');
       scheduleSyncRetry();
       if (notify) toast('拉取失败，请检查空间码或网络');
@@ -2858,14 +3136,15 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (!row || typeof row.id !== 'string') return false;
     if (row.id === 'prefs') {
       var p = row.payload || {};
-      var at = parseInt(p.at, 10) || 0;
-      if (at > (sync.prefsAt || 0)) {
+      var at = Number(p.at) || Number(row.updated_at) || (p.prefs && Number(p.prefs.updatedAt)) || 0;
+      var localAt = Math.max(Number(sync.prefsAt) || 0, Number(store.prefs && store.prefs.updatedAt) || 0);
+      if (at > localAt) {
         sync.prefsAt = at;
         if (Array.isArray(p.bands)) store.bands = normalizeBands(p.bands);
         if (p.prefs && typeof p.prefs === 'object') store.prefs = normalizePrefs(p.prefs);
-        syncMute = true;
-        try { persist(); } catch (e) {}
-        syncMute = false;
+        else store.prefs = normalizePrefs(store.prefs);
+        store.prefs.updatedAt = at;
+        persistLocal();
         if (!sheetKind) renderAll();
         return true;
       }
@@ -2878,11 +3157,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var inc = normalizeDay(raw);
     if (!inc) return false;
     var cur = store.days[key];
-    if (cur && (inc.updatedAt || 0) === (cur.updatedAt || 0)) return false;
-    store.days[key] = cur ? mergeDayObjects(cur, inc) : inc;
-    syncMute = true;
-    try { persist(); } catch (e) {}
-    syncMute = false;
+    var merged = cur ? mergeDayObjects(cur, inc) : inc;
+    if (cur && JSON.stringify(merged) === JSON.stringify(cur)) return false;
+    store.days[key] = merged;
+    persistLocal();
     if (dragState || pending || sheetKind) {
       remoteRenderPending = true;
       if (dragState || pending) setTimeout(flushRemoteRender, 600);
@@ -2898,25 +3176,28 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     remoteRenderPending = false;
     renderAll();
   }
-  function publishDay(key){
+  function publishDay(key, keepalive){
     if (!cloudReady() || syncMute) return Promise.resolve(false);
     var d = store.days[key];
     if (!d) return Promise.resolve(false);
-    var row = [{
+    var ts = Number(d.updatedAt || Date.now());
+    var bodyStr = JSON.stringify([{
       id: key,
       space: sync.topic,
       payload: d,
-      updated_at: String(d.updatedAt || Date.now())
-    }];
-    return fetch(restUrl(SYNC_TABLE), {
+      updated_at: ts
+    }]);
+    var opts = {
       method: 'POST',
       headers: cloudHeaders({
         'Content-Type': 'application/json',
         'Prefer': 'resolution=merge-duplicates,return=minimal'
       }),
-      body: JSON.stringify(row),
+      body: bodyStr,
       cache: 'no-store'
-    }).then(function(res){
+    };
+    if (keepalive && bodyStr.length < 60000) opts.keepalive = true;
+    return fetch(restUrl(SYNC_TABLE + '?on_conflict=space,id'), opts).then(function(res){
       if (!res.ok) throw new Error('HTTP ' + res.status);
       sync.lastAt = Date.now();
       try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
@@ -2936,42 +3217,62 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     clearTimeout(sync.timer);
     sync.timer = setTimeout(flushSyncPush, 450);
   }
-  function publishPrefs(){
+  function publishPrefs(keepalive){
     if (!cloudReady() || !(store.bands || store.prefs)) return Promise.resolve(false);
-    var at = Date.now();
+    ensureMeta();
+    var at = Number(store.prefs && store.prefs.updatedAt) || Date.now();
+    store.prefs.updatedAt = at;
     sync.prefsAt = at;
-    var row = [{
+    var bodyStr = JSON.stringify([{
       id: 'prefs',
       space: sync.topic,
       payload: { bands: store.bands || [], prefs: store.prefs || {}, at: at },
-      updated_at: String(at)
-    }];
-    return fetch(restUrl(SYNC_TABLE), {
+      updated_at: at
+    }]);
+    var opts = {
       method: 'POST',
       headers: cloudHeaders({
         'Content-Type': 'application/json',
         'Prefer': 'resolution=merge-duplicates,return=minimal'
       }),
-      body: JSON.stringify(row),
+      body: bodyStr,
       cache: 'no-store'
-    }).then(function(res){
+    };
+    if (keepalive && bodyStr.length < 60000) opts.keepalive = true;
+    return fetch(restUrl(SYNC_TABLE + '?on_conflict=space,id'), opts).then(function(res){
       if (!res.ok) throw new Error('HTTP ' + res.status);
+      sync.prefsDirty = false;
       sync.lastAt = Date.now();
       pingBroadcast();
       return true;
-    }).catch(function(){ return false; });
+    }).catch(function(){
+      sync.prefsDirty = true;
+      setSyncStatus('error');
+      scheduleSyncRetry();
+      return false;
+    });
   }
   function flushSyncPush(){
     var keys = Object.keys(sync.queue);
     sync.queue = {};
-    keys.forEach(publishDay);
+    keys.forEach(function(k){ publishDay(k); });
+    if (sync.prefsDirty) publishPrefs();
+  }
+  function flushSyncOnHide(){
+    if (!cloudReady()) return;
+    clearTimeout(sync.timer); sync.timer = null;
+    var keys = Object.keys(sync.queue);
+    if (keys.length) {
+      sync.queue = {};
+      keys.forEach(function(k){ publishDay(k, true); });
+    }
+    if (sync.prefsDirty) publishPrefs(true);
   }
   function pushAllDays(){
     if (!cloudReady()) return;
     var keys = Object.keys(store.days).filter(function(k){
-      var d = store.days[k];
-      return d && (d.blocks.length || d.pool.length || (d.marks && d.marks.length));
-    }).sort().slice(-120);
+      return /^\d{4}-\d{2}-\d{2}$/.test(k) && !!store.days[k];
+    }).sort();
     if (!keys.length) { publishPrefs(); return; }
     var chunkSize = 20;
     var chunks = [];
@@ -2981,9 +3282,9 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       chain = chain.then(function(){
         var body = part.map(function(k){
           var d = store.days[k];
-          return { id: k, space: sync.topic, payload: d, updated_at: String(d.updatedAt || Date.now()) };
+          return { id: k, space: sync.topic, payload: d, updated_at: Number(d.updatedAt || Date.now()) };
         });
-        return fetch(restUrl(SYNC_TABLE), {
+        return fetch(restUrl(SYNC_TABLE + '?on_conflict=space,id'), {
           method: 'POST',
           headers: cloudHeaders({
             'Content-Type': 'application/json',
@@ -3018,11 +3319,15 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (t === sync.topic) { startSync(); return true; }
     stopSync();
     saveSyncTopic(t);
+    setLastPullAt(0);
+    sync.prefsAt = Number(store.prefs && store.prefs.updatedAt) || 0;
+    sync.prefsDirty = false;
     startSync();
     toast('已连接云端空间，正在拉取计划…');
     return true;
   }
   function initSync(){
+    sync.prefsAt = Number(store.prefs && store.prefs.updatedAt) || 0;
     if (!cloudReady()) { setSyncStatus('off'); return; }
     startSync();
   }
@@ -3112,12 +3417,14 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     });
     var syncPullBtn = $('#syncPull');
     if (syncPullBtn) syncPullBtn.addEventListener('click', function(){
-      pullAll(true);
+      pullAll(true, true);
     });
     var syncOffBtn = $('#syncOff');
     if (syncOffBtn) syncOffBtn.addEventListener('click', function(){
       stopSync();
       sync.queue = {};
+      sync.prefsDirty = false;
+      setLastPullAt(0);
       saveSyncTopic('');
       setSyncStatus('off');
       renderSyncSheet();
@@ -3182,27 +3489,31 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
 
     $('#importJson').addEventListener('click', function(){ $('#fileInput').click(); });
     $('#fileInput').addEventListener('change', function(){
-      var file = this.files && this.files[0];
+      var inputEl = this;
+      var file = inputEl.files && inputEl.files[0];
       if (!file) return;
       var reader = new FileReader();
       reader.onload = function(){
-        unpackState(String(reader.result)).then(function(obj){
+        var text = String(reader.result);
+        inputEl.value = '';
+        unpackState(text).then(function(obj){
           var res = mergeIntoLocal(obj);
           renderAll();
           toast(res.added || res.updated ? ('已导入：新增 ' + res.added + ' 天，更新 ' + res.updated + ' 天') : '没有更新的内容');
         }).catch(function(){
           try {
-            var obj2 = JSON.parse(String(reader.result));
+            var obj2 = JSON.parse(text);
             if (obj2 && obj2.days) {
               var res2 = mergeIntoLocal(obj2);
               renderAll();
-              toast('已导入：新增 ' + res2.added + ' 天，更新 ' + res2.updated + ' 天');
+              toast(res2.added || res2.updated ? ('已导入：新增 ' + res2.added + ' 天，更新 ' + res2.updated + ' 天') : '没有更新的内容');
               return;
             }
           } catch (e) {}
           toast('文件格式无法识别');
         });
       };
+      reader.onerror = function(){ inputEl.value = ''; toast('文件读取失败'); };
       reader.readAsText(file);
     });
 
@@ -3220,6 +3531,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       if (hadSync) {
         stopSync();
         sync.queue = {};
+        sync.prefsDirty = false;
+        setLastPullAt(0);
         saveSyncTopic('');
         setSyncStatus('off');
       }
@@ -3276,9 +3589,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
 
   /* ===== 提示条 ===== */
   var toastTimer = null;
-  function toast(text, undo){
+  function toast(text, undo, actionLabel){
     var el = $('#toast'), action = $('#toastAction');
     $('#toastText').textContent = text;
+    action.textContent = actionLabel || '撤销';
     action.hidden = !undo;
     action.onclick = null;
     if (undo) {
@@ -3293,13 +3607,18 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
   /* ===== 视口与键盘 ===== */
   var vv = window.visualViewport;
   var satPx = 0;
-  (function(){
+  function measureSatPx(){
     var p = document.createElement('div');
     p.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:env(safe-area-inset-top);visibility:hidden;pointer-events:none';
     document.body.appendChild(p);
-    satPx = Math.round(p.getBoundingClientRect().height) || 0;
+    var h = Math.round(p.getBoundingClientRect().height) || 0;
     p.remove();
-  })();
+    return h;
+  }
+  function refreshLayoutMetrics(){
+    HOUR_PX = measureHourHeight();
+    satPx = measureSatPx();
+  }
   function syncKb(){
     if (!vv) return;
     var kb = Math.max(0, Math.min(window.innerHeight - 120, window.innerHeight - vv.height - vv.offsetTop));
@@ -3307,13 +3626,59 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var max = Math.min(760, Math.max(240, Math.round(vv.height - satPx - 16)));
     document.documentElement.style.setProperty('--sheet-max', max + 'px');
   }
-  if (vv) { vv.addEventListener('resize', syncKb); vv.addEventListener('scroll', syncKb); }
-  window.addEventListener('resize', function(){
+  function onViewportResize(){
+    refreshLayoutMetrics();
     syncKb();
     fitTimeline();
     clearTimeout(syncKb._t);
     syncKb._t = setTimeout(renderTimeline, 160);
-  });
+  }
+  if (vv) { vv.addEventListener('resize', syncKb); vv.addEventListener('scroll', syncKb); }
+  window.addEventListener('resize', onViewportResize);
+  window.addEventListener('orientationchange', onViewportResize);
+
+  /* ===== Service Worker 离线缓存与安全更新 ===== */
+  var swUpdateWorker = null;
+  var swUserRequestedReload = false;
+  function notifySwUpdate(worker){
+    if (!worker) return;
+    if (sheetKind || dragState || pending) {
+      swUpdateWorker = worker;
+      return;
+    }
+    swUpdateWorker = null;
+    toast('发现新版本，刷新即可生效', function(){
+      swUserRequestedReload = true;
+      try { worker.postMessage({ type: 'SKIP_WAITING' }); } catch (e) {}
+    }, '刷新');
+  }
+  function initServiceWorker(){
+    if (!('serviceWorker' in navigator)) return;
+    var okProto = location.protocol === 'https:';
+    var okHost = location.hostname === 'localhost' || location.hostname === '127.0.0.1' || location.hostname === '[::1]';
+    if (!okProto && !okHost) return;
+    var swReloading = false;
+    navigator.serviceWorker.register('./sw.js').then(function(reg){
+      if (reg.waiting && navigator.serviceWorker.controller) {
+        notifySwUpdate(reg.waiting);
+      }
+      reg.addEventListener('updatefound', function(){
+        var nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', function(){
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) {
+            notifySwUpdate(nw);
+          }
+        });
+      });
+    }).catch(function(){});
+    navigator.serviceWorker.addEventListener('controllerchange', function(){
+      if (swReloading || !swUserRequestedReload) return;
+      if (sheetKind || dragState || pending) return;
+      swReloading = true;
+      location.reload();
+    });
+  }
 
   /* ===== 启动 ===== */
   function refreshToday(){
@@ -3345,6 +3710,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       else pullAll();
     }
   });
+  window.addEventListener('pagehide', flushSyncOnHide);
+  window.addEventListener('beforeunload', flushSyncOnHide);
   window.addEventListener('online', function(){ if (sync.topic) startSync(); });
   window.addEventListener('offline', function(){ if (sync.topic) setSyncStatus('error'); });
   setInterval(function(){
@@ -3356,25 +3723,13 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
 
   loadStore();
   prune();
+  refreshLayoutMetrics();
   syncKb();
   renderAll();
   checkHash();
   initSync();
+  initServiceWorker();
   requestAnimationFrame(initialScrollToday);
-
-  window.__plan = {
-    getStore: function(){ return store; },
-    getSync: function(){ return { status: sync.status, topic: sync.topic, lastAt: sync.lastAt }; },
-    setStore: function(s){ store = s; persist(); renderAll(); },
-    pack: packState,
-    unpack: unpackState,
-    merge: mergeIntoLocal,
-    view: function(){ return viewKey; },
-    setView: function(k){ viewKey = k; renderAll(); },
-    openNew: openNew,
-    openSync: openSync,
-    findSlot: findSlot
-  };
 })();
 </script>
 </body>
