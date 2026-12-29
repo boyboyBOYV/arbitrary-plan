@@ -2663,25 +2663,36 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     });
   }
 
-  /* ===== 自动同步：ntfy.sh 公共频道 ===== */
-  var SYNC_TOPIC_KEY = 'tomorrow.sync.topic.v1';
-  var SYNC_LAST_PUSH = 'tomorrow.sync.lastpush.v1';
-  var sync = { topic: '', es: null, status: 'off', timer: null, queue: {}, retry: null, seen: {}, lastAt: 0 };
+  /* ===== 自动同步：Supabase 云端（plan_docs + x-space-code） ===== */
+  var SYNC_TOPIC_KEY = 'tomorrow.sync.space.v1';
+  var SYNC_LAST_PUSH = 'tomorrow.cloud.lastpush.v1';
+  var SYNC_TABLE = 'plan_docs';
+  var CLOUD_PRESET = {
+    url: 'https://aqvcjdhyowpycmmlxfqd.supabase.co',
+    key: 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImFxdmNqZGh5b3dweWNtbWx4ZnFkIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTcwNjY3ODQsImV4cCI6MjExMjY0Mjc4NH0.9zUWEMPOw9S9vgIJQ8EA6duXrYGvAsWXfPUiOU6Cxzk'
+  };
+  /* 旧版公共/ntfy 频道前缀，升级后自动忽略 */
+  var OLD_PUBLIC_SPACE = 'plan7k2m9x4p8r3td';
+  var sync = { topic: '', client: null, ch: null, status: 'off', timer: null, queue: {}, retry: null, loader: null, lastAt: 0, prefsAt: 0, pulling: false };
   var syncMute = false;
   var remoteRenderPending = false;
   try { sync.topic = localStorage.getItem(SYNC_TOPIC_KEY) || ''; } catch (e) {}
-
-  function syncChannelUrl(suffix){
-    return 'https://ntfy.sh/' + encodeURIComponent(sync.topic) + (suffix || '');
+  if (sync.topic === OLD_PUBLIC_SPACE || /^plan-/.test(sync.topic) || !/^[A-Za-z0-9_-]{6,64}$/.test(sync.topic)) {
+    sync.topic = '';
   }
-  function genSyncTopic(){
-    var abc = 'abcdefghjkmnpqrstuvwxyz23456789';
-    var out = 'plan-';
-    var buf = new Uint8Array(22);
-    try { (window.crypto || window.msCrypto).getRandomValues(buf); }
-    catch (e) { for (var n = 0; n < 22; n++) buf[n] = Math.floor(Math.random() * 256); }
-    for (var i = 0; i < 22; i++) out += abc.charAt(buf[i] % abc.length);
-    return out;
+
+  function cloudReady(){ return !!(CLOUD_PRESET.url && CLOUD_PRESET.key && sync.topic); }
+  function cloudHeaders(extra){
+    var h = {
+      'apikey': CLOUD_PRESET.key,
+      'Authorization': 'Bearer ' + CLOUD_PRESET.key,
+      'x-space-code': sync.topic
+    };
+    if (extra) Object.keys(extra).forEach(function(k){ h[k] = extra[k]; });
+    return h;
+  }
+  function restUrl(path){
+    return CLOUD_PRESET.url.replace(/\/+$/, '') + '/rest/v1/' + path;
   }
   function setSyncStatus(st){
     sync.status = st;
@@ -2703,95 +2714,118 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       else localStorage.removeItem(SYNC_TOPIC_KEY);
     } catch (e) {}
   }
+  function loadSupabase(){
+    if (window.supabase && window.supabase.createClient) return Promise.resolve(window.supabase);
+    if (sync.loader) return sync.loader;
+    sync.loader = new Promise(function(resolve, reject){
+      var s = document.createElement('script');
+      s.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.js';
+      s.onload = function(){ resolve(window.supabase); };
+      s.onerror = function(){ sync.loader = null; reject(new Error('supabase-js 加载失败')); };
+      document.head.appendChild(s);
+    });
+    return sync.loader;
+  }
   function stopSync(){
-    if (sync.es) { try { sync.es.close(); } catch (e) {} sync.es = null; }
     clearTimeout(sync.retry); sync.retry = null;
     clearTimeout(sync.timer); sync.timer = null;
+    if (sync.ch && sync.client) { try { sync.client.removeChannel(sync.ch); } catch (e) {} }
+    sync.ch = null;
   }
   function startSync(){
-    if (!sync.topic) { setSyncStatus('off'); return; }
+    if (!cloudReady()) { setSyncStatus('off'); return; }
     stopSync();
     setSyncStatus('connecting');
-    connectSSE();
-    fetchRecent();
-  }
-  function connectSSE(){
-    if (!sync.topic) return;
-    var es;
-    try { es = new EventSource(syncChannelUrl('/sse')); }
-    catch (e) { setSyncStatus('error'); scheduleSyncRetry(); return; }
-    sync.es = es;
-    es.onopen = function(){
-      if (sync.es !== es) return;
-      setSyncStatus('live');
-      fetchRecent();
-      if (Object.keys(sync.queue).length) setTimeout(flushSyncPush, 300);
-    };
-    es.onerror = function(){
-      if (sync.es !== es) return;
-      setSyncStatus('error');
-      if (es.readyState === 2) scheduleSyncRetry();
-    };
-    es.onmessage = function(ev){
-      if (sync.es !== es) return;
-      try {
-        var row = JSON.parse(ev.data);
-        if (row && row.event === 'message') handleSyncMessage(row.message, row.id, row.time);
-      } catch (e) {}
-    };
+    pullAll();
+    connectBroadcast();
   }
   function scheduleSyncRetry(){
     clearTimeout(sync.retry);
     sync.retry = setTimeout(function(){
-      if (!sync.topic) return;
-      setSyncStatus('connecting');
-      connectSSE();
-      fetchRecent();
+      if (!cloudReady()) return;
+      pullAll();
+      if (!sync.ch) connectBroadcast();
     }, 15000);
   }
-  function fetchRecent(){
-    if (!sync.topic) return;
-    fetch(syncChannelUrl('/json?poll=1&since=12h'), { cache: 'no-store' })
-      .then(function(res){ return res.ok ? res.text() : ''; })
-      .then(function(text){
-        if (!text) return;
-        text.split('\n').forEach(function(line){
-          if (!line.trim()) return;
-          try {
-            var row = JSON.parse(line);
-            if (row && row.event === 'message') handleSyncMessage(row.message, row.id, row.time);
-          } catch (e) {}
+  function connectBroadcast(){
+    if (!cloudReady()) return;
+    loadSupabase().then(function(lib){
+      if (!cloudReady() || !lib || !lib.createClient) return;
+      try {
+        if (sync.client) { try { sync.client.removeAllChannels(); } catch (e) {} }
+        sync.client = lib.createClient(CLOUD_PRESET.url, CLOUD_PRESET.key, {
+          auth: { persistSession: false, autoRefreshToken: false },
+          global: { headers: { 'x-space-code': sync.topic } }
         });
-      })
-      .catch(function(){ if (sync.status === 'connecting') setSyncStatus('error'); });
+        var ch = sync.client.channel('plan-bc-' + sync.topic)
+          .on('broadcast', { event: 'sync' }, function(){
+            pullAll();
+          })
+          .subscribe();
+        sync.ch = ch;
+      } catch (e) {}
+    }).catch(function(){});
   }
-  function handleSyncMessage(text, id, time){
-    if (!text) return;
-    if (id) {
-      if (sync.seen[id]) return;
-      sync.seen[id] = 1;
-      if (Object.keys(sync.seen).length > 240) sync.seen = {};
-    }
-    var m;
-    try { m = JSON.parse(text); } catch (e) { return; }
-    if (!m || typeof m !== 'object') return;
-    if (m.k === 'day' && typeof m.d === 'string') {
-      if (applyRemoteDay(m.d, m.v)) sync.lastAt = Date.now();
-    }
-    if (m.k === 'prefs' && m.v && typeof m.v === 'object') {
-      var at = parseInt(m.at, 10) || 0;
+  function pingBroadcast(){
+    try {
+      if (sync.ch && typeof sync.ch.send === 'function') {
+        sync.ch.send({ type: 'broadcast', event: 'sync', payload: { at: Date.now() } });
+      }
+    } catch (e) {}
+  }
+  function fetchRecent(){
+    return pullAll();
+  }
+  function pullAll(notify){
+    if (!cloudReady() || sync.pulling) return Promise.resolve(0);
+    sync.pulling = true;
+    var url = restUrl(SYNC_TABLE + '?select=id,payload,updated_at&space=eq.' + encodeURIComponent(sync.topic) + '&limit=1000');
+    return fetch(url, {
+      method: 'GET',
+      headers: cloudHeaders(),
+      cache: 'no-store'
+    }).then(function(res){
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.json();
+    }).then(function(rows){
+      sync.pulling = false;
+      var changed = 0;
+      if (Array.isArray(rows)) {
+        rows.forEach(function(row){
+          if (applyRow(row)) changed++;
+        });
+      }
+      sync.lastAt = Date.now();
+      setSyncStatus('live');
+      if (Object.keys(sync.queue).length) setTimeout(flushSyncPush, 300);
+      if (notify) toast(changed ? ('已从云端拉取并更新 ' + changed + ' 项') : '云端已是最新');
+      return changed;
+    }).catch(function(){
+      sync.pulling = false;
+      setSyncStatus('error');
+      scheduleSyncRetry();
+      if (notify) toast('拉取失败，请检查空间码或网络');
+      return 0;
+    });
+  }
+  function applyRow(row){
+    if (!row || typeof row.id !== 'string') return false;
+    if (row.id === 'prefs') {
+      var p = row.payload || {};
+      var at = parseInt(p.at, 10) || 0;
       if (at > (sync.prefsAt || 0)) {
         sync.prefsAt = at;
-        if (Array.isArray(m.v.bands)) store.bands = normalizeBands(m.v.bands);
-        if (m.v.prefs && typeof m.v.prefs === 'object') store.prefs = normalizePrefs(m.v.prefs);
+        if (Array.isArray(p.bands)) store.bands = normalizeBands(p.bands);
+        if (p.prefs && typeof p.prefs === 'object') store.prefs = normalizePrefs(p.prefs);
         syncMute = true;
         try { persist(); } catch (e) {}
         syncMute = false;
         if (!sheetKind) renderAll();
+        return true;
       }
+      return false;
     }
-    if (time) sync.lastAt = Math.max(sync.lastAt, time * 1000);
-    updateSyncUI();
+    return applyRemoteDay(row.id, row.payload);
   }
   function applyRemoteDay(key, raw){
     if (!/^\d{4}-\d{2}-\d{2}$/.test(key)) return false;
@@ -2819,43 +2853,67 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     renderAll();
   }
   function publishDay(key){
-    if (!sync.topic) return;
+    if (!cloudReady() || syncMute) return Promise.resolve(false);
     var d = store.days[key];
-    if (!d) return;
-    var body;
-    try { body = JSON.stringify({ k: 'day', d: key, v: d }); } catch (e) { return; }
-    if (body.length > 3900) { toast('内容超过 4KB，实时频道未发送，请使用链接或 JSON 同步'); return; }
-    fetch(syncChannelUrl(''), {
+    if (!d) return Promise.resolve(false);
+    var row = [{
+      id: key,
+      space: sync.topic,
+      payload: d,
+      updated_at: String(d.updatedAt || Date.now())
+    }];
+    return fetch(restUrl(SYNC_TABLE), {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: body,
+      headers: cloudHeaders({
+        'Content-Type': 'application/json',
+        'Prefer': 'resolution=merge-duplicates,return=minimal'
+      }),
+      body: JSON.stringify(row),
       cache: 'no-store'
     }).then(function(res){
-      if (!res.ok) { sync.queue[key] = true; setSyncStatus('error'); return; }
+      if (!res.ok) throw new Error('HTTP ' + res.status);
       sync.lastAt = Date.now();
       try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
-      if (sync.status === 'error') setSyncStatus(sync.es && sync.es.readyState === 1 ? 'live' : 'connecting');
-    }).catch(function(){ sync.queue[key] = true; setSyncStatus('error'); });
+      setSyncStatus('live');
+      pingBroadcast();
+      return true;
+    }).catch(function(){
+      sync.queue[key] = true;
+      setSyncStatus('error');
+      scheduleSyncRetry();
+      return false;
+    });
   }
   function scheduleSyncPush(key){
-    if (!sync.topic || syncMute || !key) return;
+    if (!cloudReady() || syncMute || !key) return;
     sync.queue[key] = true;
     clearTimeout(sync.timer);
     sync.timer = setTimeout(flushSyncPush, 450);
   }
   function publishPrefs(){
-    if (!sync.topic || !(store.bands || store.prefs)) return;
-    var body;
-    try {
-      body = JSON.stringify({ k: 'prefs', at: Date.now(), v: { bands: store.bands || [], prefs: store.prefs || {} } });
-    } catch (e) { return; }
-    if (body.length > 3900) return;
-    fetch(syncChannelUrl(''), {
+    if (!cloudReady() || !(store.bands || store.prefs)) return Promise.resolve(false);
+    var at = Date.now();
+    sync.prefsAt = at;
+    var row = [{
+      id: 'prefs',
+      space: sync.topic,
+      payload: { bands: store.bands || [], prefs: store.prefs || {}, at: at },
+      updated_at: String(at)
+    }];
+    return fetch(restUrl(SYNC_TABLE), {
       method: 'POST',
-      headers: { 'Content-Type': 'text/plain' },
-      body: body,
+      headers: cloudHeaders({
+        'Content-Type': 'application/json',
+        'Prefer': 'resolution=merge-duplicates,return=minimal'
+      }),
+      body: JSON.stringify(row),
       cache: 'no-store'
-    }).catch(function(){});
+    }).then(function(res){
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      sync.lastAt = Date.now();
+      pingBroadcast();
+      return true;
+    }).catch(function(){ return false; });
   }
   function flushSyncPush(){
     var keys = Object.keys(sync.queue);
@@ -2863,45 +2921,64 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     keys.forEach(publishDay);
   }
   function pushAllDays(){
-    if (!sync.topic) return;
+    if (!cloudReady()) return;
     var keys = Object.keys(store.days).filter(function(k){
       var d = store.days[k];
       return d && (d.blocks.length || d.pool.length || (d.marks && d.marks.length));
-    }).sort().slice(-30);
-    keys.forEach(function(k, i){ setTimeout(function(){ publishDay(k); }, i * 160); });
-    try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
-  }
-  function pushRecentDays(){
-    if (!sync.topic) return;
-    var from = keyOf(addDays(new Date(), -2));
-    Object.keys(store.days).sort().forEach(function(k){
-      if (k < from) return;
-      var d = store.days[k];
-      if (d && (d.blocks.length || d.pool.length || (d.marks && d.marks.length))) publishDay(k);
+    }).sort().slice(-120);
+    if (!keys.length) { publishPrefs(); return; }
+    var chunkSize = 20;
+    var chunks = [];
+    for (var i = 0; i < keys.length; i += chunkSize) chunks.push(keys.slice(i, i + chunkSize));
+    var chain = Promise.resolve();
+    chunks.forEach(function(part){
+      chain = chain.then(function(){
+        var body = part.map(function(k){
+          var d = store.days[k];
+          return { id: k, space: sync.topic, payload: d, updated_at: String(d.updatedAt || Date.now()) };
+        });
+        return fetch(restUrl(SYNC_TABLE), {
+          method: 'POST',
+          headers: cloudHeaders({
+            'Content-Type': 'application/json',
+            'Prefer': 'resolution=merge-duplicates,return=minimal'
+          }),
+          body: JSON.stringify(body),
+          cache: 'no-store'
+        }).then(function(res){
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+        });
+      });
     });
-    try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
+    chain.then(function(){
+      return publishPrefs();
+    }).then(function(){
+      sync.lastAt = Date.now();
+      try { localStorage.setItem(SYNC_LAST_PUSH, String(Date.now())); } catch (e) {}
+      setSyncStatus('live');
+      pingBroadcast();
+      toast('已上传 ' + keys.length + ' 天计划到云端');
+    }).catch(function(){
+      setSyncStatus('error');
+      toast('部分上传失败，请重试');
+    });
   }
   function adoptSyncTopic(t){
-    if (!/^[A-Za-z0-9_-]{6,64}$/.test(t)) return;
-    if (t === sync.topic) { startSync(); return; }
+    t = String(t || '').trim();
+    if (!/^[A-Za-z0-9_-]{6,64}$/.test(t)) {
+      toast('空间码需为 6–64 位字母、数字、- 或 _');
+      return false;
+    }
+    if (t === sync.topic) { startSync(); return true; }
     stopSync();
     saveSyncTopic(t);
     startSync();
-    pushAllDays();
-    toast('已接入自动同步');
-  }
-  function startAutoSync(){
-    if (!sync.topic) saveSyncTopic(genSyncTopic());
-    startSync();
-    pushAllDays();
-    setSyncStatus('connecting');
+    toast('已连接云端空间，正在拉取计划…');
+    return true;
   }
   function initSync(){
-    if (!sync.topic) { setSyncStatus('off'); return; }
+    if (!cloudReady()) { setSyncStatus('off'); return; }
     startSync();
-    var last = 0;
-    try { last = parseInt(localStorage.getItem(SYNC_LAST_PUSH), 10) || 0; } catch (e) {}
-    if (Date.now() - last > 24 * 3600 * 1000) pushRecentDays();
   }
 
   function renderSyncSheet(){
@@ -2917,20 +2994,19 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     var syncLabel = { off: '未开启', connecting: '连接中', live: '已连接', error: '连不上' }[syncState] || '未开启';
     var syncSection =
       '<section class="sheet-section">' +
-        '<h3>自动同步<span class="sync-pill" id="syncState" data-state="' + syncState + '"><span class="sync-dot" aria-hidden="true"></span>' + syncLabel + '</span></h3>' +
+        '<h3>云端自动同步<span class="sync-pill" id="syncState" data-state="' + syncState + '"><span class="sync-dot" aria-hidden="true"></span>' + syncLabel + '</span></h3>' +
         (sync.topic
-          ? '<p class="sheet-note">两台都打开这个页面时，改动约 1 秒后出现在另一台。消息经公共频道 ntfy.sh 中转、保留 12 小时；计划本身只存在两台设备的浏览器里。连不上时，下面的链接仍可用。</p>' +
-            '<p class="sheet-note">频道末四位 <strong>' + esc(sync.topic.slice(-4)) + '</strong>。另一台设备打开下面的配对链接并导入，就会自动接上。</p>' +
-            '<div class="btn-row"><button class="btn" id="syncNow">重发全部计划</button><button class="btn" id="syncOff">关闭自动同步</button></div>'
-          : '<p class="sheet-note">开启后，用下面的配对链接连另一台设备；之后不用再手动传，改动会自动出现在另一台。需要两台都打开页面。</p>' +
-            '<button class="btn primary block-wide" id="syncOn">开启自动同步</button>') +
+          ? '<p class="sheet-note">已接入 Supabase 云端（<code>plan_docs</code> + 请求头校验）。多端填写同一个空间码即可实时互通，断网先存本机、联网自动补传。</p>' +
+            '<p class="sheet-note">当前空间码 <strong>' + esc(sync.topic) + '</strong></p>' +
+            '<div class="btn-row"><button class="btn primary" id="syncPull">立即拉取</button><button class="btn" id="syncNow">上传本机</button><button class="btn" id="syncOff">断开云端</button></div>'
+          : '<p class="sheet-note">请输入你的专属空间码（6–64 位字母、数字或 - _），手机和电脑填同一串即可拉取和同步云端计划。</p>' +
+            '<input class="field-input" id="syncSpaceInput" placeholder="输入你的空间码" autocomplete="off" autocapitalize="off" spellcheck="false">' +
+            '<button class="btn primary block-wide" id="syncOn">保存并连接</button>') +
       '</section>' +
       '<section class="sheet-section">' +
-        '<h3>' + (sync.topic ? '配对另一台设备' : '发给另一台设备') + '</h3>' +
-        '<p class="sheet-note">' + (sync.topic
-          ? '链接里带着全部计划和配对码，不经过服务器。在 iPhone 用相机扫码，或在 Windows 浏览器粘贴打开，确认导入即可。'
-          : '这条链接只带计划数据，用于手动导入；开启上面的自动同步后，这里会生成带配对码的链接。') + '</p>' +
-        '<button class="btn' + (sync.topic ? ' primary' : '') + ' block-wide" id="makeLink">' + (sync.topic ? '生成配对链接' : '生成手动链接') + '</button>' +
+        '<h3>发给另一台设备</h3>' +
+        '<p class="sheet-note">这条链接携带当前全部计划，仅用于手动导入或离线备份；日常同步直接用上面的空间码即可。</p>' +
+        '<button class="btn block-wide" id="makeLink">生成手动链接</button>' +
         '<div id="linkBox" hidden>' +
           '<div class="link-out" id="linkText"></div>' +
           '<div class="btn-row"><button class="btn primary" id="copyLink">复制链接</button><button class="btn" id="showQr">二维码</button></div>' +
@@ -2961,10 +3037,10 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       btn.textContent = '正在生成…';
       btn.disabled = true;
       return packState().then(function(payload){
-        link = location.origin + location.pathname + '#s=' + payload + (sync.topic ? '&t=' + encodeURIComponent(sync.topic) : '');
+        link = location.origin + location.pathname + '#s=' + payload;
         $('#linkText').textContent = link;
         $('#linkBox').hidden = false;
-        btn.textContent = '生成同步链接';
+        btn.textContent = '生成手动链接';
         btn.disabled = false;
         btn.hidden = true;
         var box = $('#qrBox');
@@ -2979,9 +3055,18 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
 
     var syncOnBtn = $('#syncOn');
     if (syncOnBtn) syncOnBtn.addEventListener('click', function(){
-      startAutoSync();
-      renderSyncSheet();
-      toast('自动同步已开启，接着生成配对链接');
+      var inp = $('#syncSpaceInput');
+      var val = (inp && inp.value || '').trim();
+      if (!val) { toast('请先输入空间码'); if (inp) inp.focus(); return; }
+      if (adoptSyncTopic(val)) renderSyncSheet();
+    });
+    var syncInput = $('#syncSpaceInput');
+    if (syncInput) syncInput.addEventListener('keydown', function(e){
+      if (e.key === 'Enter') { e.preventDefault(); if (syncOnBtn) syncOnBtn.click(); }
+    });
+    var syncPullBtn = $('#syncPull');
+    if (syncPullBtn) syncPullBtn.addEventListener('click', function(){
+      pullAll(true);
     });
     var syncOffBtn = $('#syncOff');
     if (syncOffBtn) syncOffBtn.addEventListener('click', function(){
@@ -2990,12 +3075,12 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
       saveSyncTopic('');
       setSyncStatus('off');
       renderSyncSheet();
-      toast('已关闭自动同步，本机计划保留');
+      toast('已断开云端，本机计划保留');
     });
     var syncNowBtn = $('#syncNow');
     if (syncNowBtn) syncNowBtn.addEventListener('click', function(){
       pushAllDays();
-      toast('正在把近 30 天的计划重发到频道');
+      toast('正在把本机计划上传到云端…');
     });
 
     $('#copyLink').addEventListener('click', function(){
@@ -3210,8 +3295,8 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (document.hidden) return;
     if (!rolloverToday()) { refreshToday(); renderTimeline(); }
     if (sync.topic) {
-      if (!sync.es || sync.es.readyState === 2) startSync();
-      else fetchRecent();
+      if (!sync.ch) startSync();
+      else pullAll();
     }
   });
   window.addEventListener('online', function(){ if (sync.topic) startSync(); });
@@ -3220,6 +3305,7 @@ body[data-sync="error"] #syncBtn::after{ opacity: 1; background: var(--danger); 
     if (document.hidden || dragState || pending) return;
     if (rolloverToday()) return;
     if (viewKey === todayKey()) renderTimeline();
+    if (sync.topic) pullAll();
   }, 60000);
 
   loadStore();
